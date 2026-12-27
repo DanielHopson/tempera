@@ -16,6 +16,6 @@ Updates then appear under Settings, Updates. Restart after installing one.
 
 ## Configuring
 
-Use the Tempera Admin panel. Scripts and AI assistants can use the admin-only actions
+The Tempera panel has the rooms with today's graph, a drag-to-set schedule, room groups and settings. Scripts and AI assistants can use the admin-only actions
 `tempera.discover`, `tempera.get_config`, `tempera.update_config` and `tempera.import_config`.
 See [docs/api.md](docs/api.md).

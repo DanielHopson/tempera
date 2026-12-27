@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
 from .const import DOMAIN
@@ -18,6 +18,8 @@ from .engine.config_io import FullConfig, RoomBinding, config_from_dict, config_
 from .engine.driver import TrvDriverState, TrvLive, apply_calls, plan_trv
 from .engine.events import EventLog
 from .engine.guard import WriteGuard
+from .engine.history import History
+from .engine.predict import day_plan, learn_cooling, plan_at, predict, spans
 from .engine.health import HealthConfig, HealthState, RoomReading, TrvReading, check_house
 from .engine.models import Event, EventKind, Mode
 from .engine.permissions import MAX_OVERRIDE_MINUTES, allowed, check_temp, default_permissions, edit_room
@@ -29,13 +31,14 @@ from .engine.room import (
     RoomState,
     day_steps,
     decide_house,
+    minutes_to_next_change,
     resolve_temp,
     start_boost,
     start_override,
 )
 from .engine.slope import SlopeTracker
 from .engine.watchdog import RoomWatch, WatchdogConfig, check_boiler, check_room
-from .ha_services import make_check_workday, make_do_call
+from .ha_services import make_check_workday, make_do_call, make_get_forecast
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -45,6 +48,8 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 REFRESH_SECONDS = 60
 SAVE_EVERY = timedelta(minutes=2)
+SAVE_HISTORY_EVERY = timedelta(minutes=15)
+FORECAST_EVERY = timedelta(hours=1)
 UNAVAILABLE = ("unknown", "unavailable", None)
 
 
@@ -55,6 +60,11 @@ class TemperaCoordinator:
         self.config: FullConfig = config_from_dict(storage.config.get("tempera_config", {}), force_observe=False)
         self.events: EventLog = storage.events
         self.rollups: Rollups = storage.rollups
+        self.history: History = getattr(storage, "history", None) or History()
+        self.forecast: list[tuple[Any, float]] = []  # (time, outdoor temperature)
+        self._forecast_at = None
+        self._history_saved = None
+        self.outdoor: float | None = None
         runtime = storage.config.get("runtime", {})
         self.room_states: dict[str, RoomState] = {
             rid: RoomState.from_dict(raw) for rid, raw in runtime.get("rooms", {}).items()
@@ -70,6 +80,7 @@ class TemperaCoordinator:
         self._holding: set[str] = set()
         self._bh_cache: dict[date, bool] = {}
         self._check_workday = make_check_workday(hass)
+        self._get_forecast = make_get_forecast(hass)
         self.decisions: dict[str, Decision] = {}
         self.boiler_would_fire = False
         self.actual_boiler_on: bool | None = None
@@ -164,7 +175,8 @@ class TemperaCoordinator:
             except Exception as err:  # not cached, so it is tried again on the next refresh
                 self._log_once("workday", Event(self._now(), EventKind.ERROR, f"Could not check {day} with {entity}: {err}", None, "workday", {}))
                 return False
-            self._bh_cache = {d: v for d, v in self._bh_cache.items() if d >= day - timedelta(days=1)}
+            today = self._now().date()
+            self._bh_cache = {d: v for d, v in self._bh_cache.items() if d >= today - timedelta(days=1)}
             self._bh_cache[day] = not working
         return self._bh_cache[day]
 
@@ -215,6 +227,8 @@ class TemperaCoordinator:
             self._notify()
             return
 
+        self.outdoor = outdoor
+        await self._load_forecast(now)
         workday = self._is_on(hub.workday_entity, True)
         long_absence = self._is_on(hub.long_absence_entity, False)
         if self._is_on(hub.holiday_entity, False):
@@ -226,6 +240,7 @@ class TemperaCoordinator:
 
         bh_today = not workday and now.weekday() < 5
         bh_tomorrow = await self._bank_holiday(now.date() + timedelta(days=1))
+        bh_yesterday = await self._bank_holiday(now.date() - timedelta(days=1))
 
         rooms: dict[str, tuple[Any, RoomInputs, RoomState]] = {}
         for rid, (rcfg, b) in cfg.rooms.items():
@@ -243,6 +258,7 @@ class TemperaCoordinator:
                 workday=workday,
                 bank_holiday_today=bh_today,
                 bank_holiday_tomorrow=bh_tomorrow,
+                bank_holiday_yesterday=bh_yesterday,
                 long_absence=long_absence,
                 slope_per_hour=tracker.slope_per_hour(),
                 sensor_age_min=age,
@@ -324,11 +340,141 @@ class TemperaCoordinator:
             await self._boiler_command("off", False, now)
 
         await self._drive_trvs(now)
+        self.history.add(now, outdoor, {rid: (rooms[rid][1].current_temp, d.setpoint, d.demand)
+                                        for rid, d in self.decisions.items()})
         self._suggest(now)
         self.last_refresh = now
         self._dirty = True
         await self._save()
         self._notify()
+
+    async def _load_forecast(self, now) -> None:
+        """Hourly forecast for the graphs. Reading only, and never used to drive the heating."""
+        entity = self.config.hub.weather_entity
+        if not entity or (self._forecast_at and now - self._forecast_at < FORECAST_EVERY):
+            return
+        self._forecast_at = now
+        try:
+            rows = [(datetime.fromisoformat(f["datetime"]), float(f["temperature"]))
+                    for f in await self._get_forecast(entity) if f.get("temperature") is not None]
+            self.forecast = sorted(rows)
+        except Exception as err:  # the graphs fall back to the temperature outside now
+            self.forecast = []
+            self._log_once("forecast", Event(now, EventKind.ERROR, f"No forecast from {entity}: {err}", None, "forecast", {}))
+
+    def _outdoor_at(self, midnight, minute: float) -> float:
+        fallback = 8.0 if self.outdoor is None else self.outdoor
+        if not self.forecast:
+            return fallback
+        when = midnight + timedelta(minutes=minute)
+        if when > self.forecast[-1][0] + timedelta(hours=1):
+            return self.forecast[-1][1]
+        return next((t for ts, t in reversed(self.forecast) if ts <= when), fallback)
+
+    # ------------------------------------------------------------ graphs
+
+    async def _plan(self, rid: str, day: date) -> list[list]:
+        rcfg, _b = self.config.rooms[rid]
+        one = timedelta(days=1)
+        return day_plan(rcfg, self.config.params, day, await self._bank_holiday(day),
+                        await self._bank_holiday(day - one), await self._bank_holiday(day + one))
+
+    async def room_day(self, room_id: str, offset: int = 0) -> dict[str, Any]:
+        """One room's day for the graphs: what happened, what is planned and what is likely."""
+        rcfg = self.config.rooms[room_id][0]  # KeyError for an unknown room
+        if not -13 <= offset <= 7:
+            raise ValueError("that day is out of range")
+        now = self._now()
+        today = now.date()
+        day = today + timedelta(days=offset)
+        now_min = now.hour * 60 + now.minute
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        rows = self.history.room(day, room_id)
+        out: dict[str, Any] = {
+            "date": day.isoformat(),
+            "offset": offset,
+            "now_min": now_min if offset == 0 else None,
+            "plan": await self._plan(room_id, day),
+            "actual": [[r[0], r[1]] for r in rows if r[1] is not None],
+            "target": [[r[0], r[2]] for r in rows],
+            "outdoor": self.history.outdoor(day),
+            "heating": spans([(r[0], bool(r[3])) for r in rows], rows[-1][0] + 5) if rows else [],
+            "predicted": [],
+            "predicted_outdoor": [],
+            "predicted_heating": [],
+            "forecast": bool(self.forecast),
+        }
+        decision = self.decisions.get(room_id)
+        current = decision.numbers.get("current") if decision else None
+        if offset < 0 or current is None:
+            return out
+        plans = {n: await self._plan(room_id, today + timedelta(days=n)) for n in range(offset + 1)}
+        state = self.room_states.get(room_id, RoomState())
+        held: list[tuple[float, float]] = []  # (until minute, temperature)
+        if state.boost_until and state.boost_until > now:
+            held.append(((state.boost_until - midnight).total_seconds() / 60,
+                         resolve_temp(rcfg, self.config.params, "boost", Context.HOME)))
+        elif state.override_until and state.override_until > now and state.override_temp is not None:
+            held.append(((state.override_until - midnight).total_seconds() / 60, state.override_temp))
+
+        def target_at(minute: float) -> float:
+            for until, temp in held:
+                if minute < until:
+                    return temp
+            n = min(offset, int(minute // 1440))
+            return plan_at(plans[n], min(1439.0, minute - 1440 * n))
+
+        points = predict(current, now_min, 1440 * (offset + 1), target_at, lambda m: self._outdoor_at(midnight, m),
+                         learn_cooling(self.history, room_id), rcfg.minutes_per_degree, rcfg.tolerance_lower,
+                         bool(decision and decision.demand))
+        base = 1440 * offset
+        points = [(m - base, t, h) for m, t, h in points if m >= base]
+        out["predicted"] = [[m, t] for m, t, _h in points]
+        out["predicted_outdoor"] = [[m, self._outdoor_at(midnight, m + base)] for m, _t, _h in points if m % 60 == 0 or m == points[0][0]]
+        out["predicted_heating"] = spans([(m, h) for m, _t, h in points], 1440)
+        if held:  # show what is being held on the planned line too
+            until = held[0][0] - base
+            start = max(0, now_min - base)
+            if until > start:
+                after = [row for row in out["plan"] if row[0] > until]
+                resume = plan_at(out["plan"], min(1439, until))
+                out["plan"] = ([row for row in out["plan"] if row[0] < start] + [[start, held[0][1], None]]
+                               + ([[until, resume, None]] if until < 1440 else []) + after)
+        return out
+
+    async def async_skip(self, room_id: str, day: date, skip: bool = True, who: str = "a card") -> None:
+        """Ignore one day's times for a room (or put them back)."""
+        rcfg = self.config.rooms[room_id][0]
+        today = self._now().date()
+        if not today <= day <= today + timedelta(days=366):
+            raise ValueError("choose today or a date in the next year")
+        dates = {d for d in rcfg.skip_dates if d >= today}
+        dates.add(day) if skip else dates.discard(day)
+        raw = config_to_dict(self.config)
+        room = next(r for r in raw["rooms"] if r["id"] == room_id)
+        room["skip_dates"] = [d.isoformat() for d in sorted(dates)]
+        self._replace_config(raw)
+        verb = "skipped the times for" if skip else "put back the times for"
+        self._log(Event(self._now(), EventKind.DECISION, f"{rcfg.name}: {who} {verb} {day:%a %d %b}", room_id, "config", {}))
+        await self.storage.async_save_config()
+        await self.async_refresh()
+
+    def _replace_config(self, raw: dict[str, Any]) -> None:
+        self.config = config_from_dict(raw)
+        self.storage.config["tempera_config"] = raw
+        self.storage.config["rev"] = self.storage.config.get("rev", 0) + 1
+
+    def next_change(self, rid: str, now) -> float | None:
+        rcfg = self.config.rooms[rid][0]
+        today = now.date()
+        one = timedelta(days=1)
+
+        def bh(d: date) -> bool:
+            if d == today and d not in self._bh_cache:
+                return d.weekday() < 5 and not self._is_on(self.config.hub.workday_entity, True)
+            return self._bh_cache.get(d, False)
+
+        return minutes_to_next_change(rcfg, self.config.params, now, bh(today), bh(today + one), bh(today - one))
 
     def _check_health(self, now, rooms) -> list[Event]:
         """Fault checks on what the house reports. Runs in every mode and only reads."""
@@ -468,6 +614,11 @@ class TemperaCoordinator:
         await self.storage.async_save_config()
         await self.storage.async_save_events()
         await self.storage.async_save_rollups()
+        if force or not self._history_saved or now - self._history_saved >= SAVE_HISTORY_EVERY:
+            save_history = getattr(self.storage, "async_save_history", None)
+            if save_history:
+                await save_history()
+            self._history_saved = now
         self._last_save, self._dirty = now, False
 
     def _notify(self) -> None:
@@ -511,7 +662,8 @@ class TemperaCoordinator:
         return allowed(self.permissions(), user_id, tempera_admin, room_id)
 
     async def async_set_temperature(
-        self, room_id: str, temperature: float | None, minutes: float = 60.0, who: str = "a card"
+        self, room_id: str, temperature: float | None, minutes: float = 60.0, who: str = "a card",
+        until_next: bool = False,
     ) -> None:
         """Hold a temperature for a while; None goes back to the schedule."""
         rcfg = self.config.rooms[room_id][0]  # KeyError for an unknown room
@@ -522,6 +674,9 @@ class TemperaCoordinator:
             msg = f"{rcfg.name}: {who} returned to the schedule"
         else:
             temp = check_temp(rcfg, temperature)
+            if until_next:
+                change = self.next_change(room_id, now)
+                minutes = MAX_OVERRIDE_MINUTES if change is None else max(5.0, min(change, MAX_OVERRIDE_MINUTES))
             if not 5 <= minutes <= MAX_OVERRIDE_MINUTES:
                 raise ValueError(f"duration must be between 5 and {MAX_OVERRIDE_MINUTES} minutes")
             self.room_states[room_id] = start_override(state, temp, minutes, now)
@@ -534,9 +689,7 @@ class TemperaCoordinator:
     ) -> None:
         """Change a room's temperatures or times in place (nothing about what is read or driven changes)."""
         raw = edit_room(config_to_dict(self.config), room_id, levels=levels, ranges=ranges)
-        self.config = config_from_dict(raw)
-        self.storage.config["tempera_config"] = raw
-        self.storage.config["rev"] = self.storage.config.get("rev", 0) + 1
+        self._replace_config(raw)
         parts = []
         if levels:
             parts.append(", ".join(f"{k} {v:g}°C" for k, v in levels.items()))
@@ -560,7 +713,15 @@ class TemperaCoordinator:
             value = resolve_temp(rcfg, hub, target, Context.HOME) if isinstance(target, str) else target
             return value if rcfg.max_temp is None else min(value, rcfg.max_temp)
 
+        change = self.next_change(rid, now)
+        plan = day_plan(rcfg, hub, now.date(), bank_holiday, self._bh_cache.get(now.date() - timedelta(days=1), False),
+                        self._bh_cache.get(now.date() + timedelta(days=1), False))
+        minute = now.hour * 60 + now.minute
         out = {
+            "next_change": None if change is None else (now + timedelta(minutes=change)).isoformat(),
+            "type": [row for row in plan if row[0] <= minute][-1][2],
+            "skip_dates": [d.isoformat() for d in rcfg.skip_dates if d >= now.date()],
+            "group": next((g["name"] for g in self.config.groups if g["id"] == _b.group), None),
             "can": sorted(can),
             "min_temp": rcfg.min_temp,
             "max_temp": rcfg.max_temp,
@@ -612,6 +773,8 @@ class TemperaCoordinator:
                 "suggestion": self.last_suggestion,
                 "today": day.to_dict() if day else None,
                 "litres_today": self.litres_today(),
+                "outdoor": self.outdoor,
+                "time": now.isoformat(),
                 "last_refresh": self.last_refresh.isoformat() if self.last_refresh else None,
             },
             "rooms": rooms,

@@ -8,10 +8,12 @@ from .const import (
     DEFAULT_IGNORE_PLATFORMS,
     STORAGE_KEY_CONFIG,
     STORAGE_KEY_EVENTS,
+    STORAGE_KEY_HISTORY,
     STORAGE_KEY_ROLLUPS,
     STORAGE_VERSION,
 )
 from .engine.events import EventLog
+from .engine.history import History
 from .engine.models import Mode
 from .engine.rollups import Rollups
 
@@ -39,6 +41,8 @@ class TemperaStorage:
         self.config: dict[str, Any] = default_config()
         self.events = EventLog(DEFAULT_EVENT_RETENTION_DAYS)
         self.rollups = Rollups()
+        self._history_store = Store(hass, STORAGE_VERSION, STORAGE_KEY_HISTORY)
+        self.history = History()
 
     async def async_load(self) -> None:
         stored = await self._config_store.async_load()
@@ -51,6 +55,9 @@ class TemperaStorage:
         raw_rollups = await self._rollups_store.async_load()
         if raw_rollups:
             self.rollups = Rollups.from_dict(raw_rollups)
+        raw_history = await self._history_store.async_load()
+        if raw_history:
+            self.history = History.from_dict(raw_history)
 
     async def async_save_config(self) -> None:
         await self._config_store.async_save(self.config)
@@ -60,3 +67,6 @@ class TemperaStorage:
 
     async def async_save_rollups(self) -> None:
         await self._rollups_store.async_save(self.rollups.to_dict())
+
+    async def async_save_history(self) -> None:
+        await self._history_store.async_save(self.history.to_dict())

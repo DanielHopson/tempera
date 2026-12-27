@@ -100,14 +100,16 @@ class TimeRange:
     """From `start` to `end`, hold `target` (a named level or a temperature)."""
 
     start: int  # minutes since midnight
-    end: int  # minutes since midnight, 1440 = midnight at the end of the day
+    end: int  # 1440 = midnight at the end of the day; more than that runs on into the next day
     target: str | float = "comfort"
 
     @classmethod
     def parse(cls, start: str, end: str, target: str | float | int = "comfort") -> "TimeRange":
         a, b = _mins(start), _mins(end) or 1440
-        if b <= a:
-            raise ValueError(f"range {start}-{end} must end after it starts (split ranges that cross midnight)")
+        if a >= 1440 or b == a:
+            raise ValueError(f"range {start}-{end} must end after it starts")
+        if b < a:  # overnight, for example 22:00 to 07:00
+            b += 1440
         return cls(a, b, Step.parse("00:00", target).target)
 
 
@@ -142,10 +144,32 @@ class PresenceRule:
 
 @dataclass(frozen=True)
 class StayRule:
-    """A repeating stay pattern: the anchor is a Saturday on which a stay starts; period is in days."""
+    """When a room used only some of the time is in use. It follows its times then, and is unused otherwise.
+
+    With `days` it repeats like a calendar appointment: those weekdays (0 = Monday), every `every_weeks`
+    weeks counted from the week of `anchor`. Without `days` it is the older two-weekend pattern, where the
+    anchor is a Saturday on which a stay starts and the period is in days.
+    """
 
     anchor: date
     period_days: int = 14
+    days: tuple[int, ...] = ()
+    every_weeks: int = 1
+    first_day_evening_only: bool = True
+    last_day_morning_only: bool = True
+    bank_holidays: bool = True  # stretch over a bank holiday next to the stay
+    skip: tuple[date, ...] = ()
+    extra: tuple[date, ...] = ()
+
+    def covers(self, d: date) -> bool:
+        """True when `d` is one of the chosen days, before bank holidays are considered."""
+        if d in self.extra:
+            return True
+        if d in self.skip or d.weekday() not in self.days:
+            return False
+        monday = d - timedelta(days=d.weekday())
+        first = self.anchor - timedelta(days=self.anchor.weekday())
+        return ((monday - first).days // 7) % self.every_weeks == 0
 
 
 @dataclass(frozen=True)
@@ -179,6 +203,8 @@ class RoomConfig:
     bank_holiday_follows: str | None = None  # None: use the house setting
     presence: PresenceRule | None = None  # None: follow the schedule only
     stay_rule: StayRule | None = None
+    skip_dates: tuple[date, ...] = ()  # days on which the times are ignored and the room stays at base
+    day_mode: str | None = None  # how the editor groups days; the engine reads `ranges` only
     temp_overrides: TempMatrix = field(default_factory=dict)  # room override of the house matrix
     minutes_per_degree: float = 25.0
     # Time the radiators take to start giving heat, added in proportion to the first degree of shortfall.
@@ -231,6 +257,7 @@ class RoomInputs:
     workday: bool = True
     bank_holiday_today: bool = False
     bank_holiday_tomorrow: bool = False
+    bank_holiday_yesterday: bool = False
     long_absence: bool = False
     slope_per_hour: float | None = None
     sensor_age_min: float | None = None
@@ -319,45 +346,97 @@ class Decision:
 # ---------------------------------------------------------------- schedule helpers
 
 
-def day_steps(cfg: RoomConfig, hub: HubParams, d: date, bank_holiday: bool) -> list[Step]:
-    """One day's ranges as a timeline that always starts at 00:00."""
+def day_ranges(cfg: RoomConfig, hub: HubParams, d: date, bank_holiday: bool) -> list[TimeRange]:
+    """The ranges that start on one day."""
+    if d in cfg.skip_dates:
+        return []
     key = DAY_KEYS[d.weekday()]
     if bank_holiday:
         follows = cfg.bank_holiday_follows or hub.bank_holiday_follows
         key = "bank_holiday" if follows == "own" else follows
-    ranges = cfg.ranges.get(key, [])
-    steps: dict[int, Step] = {0: Step(0, cfg.base)}
-    for r in ranges:
-        steps[r.start] = Step(r.start, r.target)
-        if r.end < 1440 and not any(o.start == r.end for o in ranges):
-            steps[r.end] = Step(r.end, cfg.base)
-    return [steps[k] for k in sorted(steps)]
+    return cfg.ranges.get(key, [])
+
+
+def day_steps(
+    cfg: RoomConfig, hub: HubParams, d: date, bank_holiday: bool, prev_bank_holiday: bool = False
+) -> list[Step]:
+    """One day as a timeline that always starts at 00:00, including what runs on from the night before."""
+    today = day_ranges(cfg, hub, d, bank_holiday)
+    night = [
+        TimeRange(0, r.end - 1440, r.target)
+        for r in day_ranges(cfg, hub, d - timedelta(days=1), prev_bank_holiday) if r.end > 1440
+    ]
+    points = {0} | {p for r in (*night, *today) for p in (r.start, r.end) if p < 1440}
+    steps: list[Step] = []
+    for p in sorted(points):
+        # the day's own ranges win over the night before
+        target = next((r.target for group in (today, night) for r in group if r.start <= p < r.end), cfg.base)
+        if not steps or steps[-1].target != target:
+            steps.append(Step(p, target))
+    return steps
 
 
 def timeline(
-    cfg: RoomConfig, hub: HubParams, now: datetime, bank_holiday_today: bool, bank_holiday_tomorrow: bool
+    cfg: RoomConfig, hub: HubParams, now: datetime, bank_holiday_today: bool, bank_holiday_tomorrow: bool,
+    bank_holiday_yesterday: bool = False,
 ) -> tuple[Step, list[tuple[float, Step]]]:
     """(the step in force now, the steps still to come as (minutes from now, step))."""
     now_min = now.hour * 60 + now.minute + now.second / 60.0
-    today = day_steps(cfg, hub, now.date(), bank_holiday_today)
+    today = day_steps(cfg, hub, now.date(), bank_holiday_today, bank_holiday_yesterday)
     current = [st for st in today if st.start <= now_min][-1]
     upcoming = [(st.start - now_min, st) for st in today if st.start > now_min]
     tomorrow = now.date() + timedelta(days=1)
-    upcoming += [(1440 - now_min + st.start, st) for st in day_steps(cfg, hub, tomorrow, bank_holiday_tomorrow)]
+    later = day_steps(cfg, hub, tomorrow, bank_holiday_tomorrow, bank_holiday_today)
+    upcoming += [(1440 - now_min + st.start, st) for st in later]
     return current, upcoming
 
 
-def stay_active(rule: StayRule | None, now: datetime, workday: bool, bank_holiday_tomorrow: bool) -> bool:
-    """Alternating-weekend stay (for example a child who stays every other weekend). True when the room
-    should be treated as occupied."""
+def minutes_to_next_change(
+    cfg: RoomConfig, hub: HubParams, now: datetime, bank_holiday_today: bool, bank_holiday_tomorrow: bool,
+    bank_holiday_yesterday: bool = False,
+) -> float | None:
+    """Minutes until the times ask for something different, or None if nothing changes by the end of
+    tomorrow."""
+    current, upcoming = timeline(cfg, hub, now, bank_holiday_today, bank_holiday_tomorrow, bank_holiday_yesterday)
+    return next((mins for mins, st in upcoming if st.target != current.target), None)
+
+
+def stay_active(
+    rule: StayRule | None, now: datetime, workday: bool, bank_holiday_tomorrow: bool,
+    bank_holiday_yesterday: bool = False,
+) -> bool:
+    """True when the room should be treated as in use."""
     if rule is None:
         return True
-    k = (now.date() - rule.anchor).days % rule.period_days
     bh = (not workday) and now.weekday() < 5
     bht = bank_holiday_tomorrow
-    morning = (k == 13 and bh) or k == 0 or k == 1 or (k == 2 and bh)
-    evening = (k == 12 and bht) or k == 13 or k == 0 or (k == 1 and bht)
-    return morning if now.hour < 12 else evening
+    if not rule.days:
+        k = (now.date() - rule.anchor).days % rule.period_days
+        morning = (k == 13 and bh) or k == 0 or k == 1 or (k == 2 and bh)
+        evening = (k == 12 and bht) or k == 13 or k == 0 or (k == 1 and bht)
+        return morning if now.hour < 12 else evening
+
+    day = now.date()
+    step = timedelta(days=1)
+    stretch = rule.bank_holidays
+    before, here, after = rule.covers(day - step), rule.covers(day), rule.covers(day + step)
+    in_today = here
+    if stretch and not in_today:
+        # a bank holiday next to the stay, or the evening before one that starts it
+        in_today = (bh and (before or after)) or (bht and after)
+    if not in_today:
+        return False
+    in_before = before or (stretch and bank_holiday_yesterday and (here or rule.covers(day - 2 * step)))
+    in_before = in_before or (stretch and bh and rule.covers(day - 2 * step) and not here)
+    in_before = in_before or (stretch and bh and here)  # arrived the evening before a bank holiday
+    in_after = after or (stretch and bht and (here or before))
+    if not in_before and not in_after:
+        return True  # a single day is the whole day
+    if rule.first_day_evening_only and not in_before and now.hour < 12:
+        return False
+    if rule.last_day_morning_only and not in_after and now.hour >= 12:
+        return False
+    return True
 
 
 def presence_raw(cfg: RoomConfig, inp: RoomInputs) -> bool:
@@ -449,7 +528,8 @@ def _step_mode(target: str | float) -> RoomMode:
 
 def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: RoomState, now: datetime) -> StepEval:
     ctx = inp.context
-    cur_step, upcoming = timeline(cfg, hub, now, inp.bank_holiday_today, inp.bank_holiday_tomorrow)
+    cur_step, upcoming = timeline(cfg, hub, now, inp.bank_holiday_today, inp.bank_holiday_tomorrow,
+                                  inp.bank_holiday_yesterday)
     eco_t = resolve_temp(cfg, hub, "eco", ctx)
     spec: str | float = cur_step.target
     target = _step_temp(cfg, hub, spec, ctx)
@@ -495,7 +575,8 @@ def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: Room
 
     mode = _step_mode(eff_spec)
     ok = debounce_presence(cfg, inp, state, now).presence_held
-    if cfg.stay_rule is not None and not stay_active(cfg.stay_rule, now, inp.workday, inp.bank_holiday_tomorrow):
+    if cfg.stay_rule is not None and not stay_active(
+            cfg.stay_rule, now, inp.workday, inp.bank_holiday_tomorrow, inp.bank_holiday_yesterday):
         ok = False
     if not ok:
         lowered = min(eff, resolve_temp(cfg, hub, cfg.unoccupied_mode.value, ctx))

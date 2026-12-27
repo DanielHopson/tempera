@@ -12,16 +12,18 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .config_io import config_from_dict, config_to_dict
+from .config_io import INHERITABLE, config_from_dict, config_to_dict, full_room_dict
 
 SECTIONS = ("hub", "params", "boiler", "driver")
 CONTEXT_KEYS = ("home", "away", "holiday")
 FIXED_KEYS = {
     "presence": ("sources", "match"),
     "temp_source": ("kind", "entities"),
-    "stay_rule": ("anchor", "period_days"),
+    "stay_rule": ("anchor", "period_days", "days", "every_weeks", "first_day_evening_only",
+                  "last_day_morning_only", "bank_holidays", "skip", "extra"),
 }
 TRV_KEYS = ("climate", "opening_number", "closing_number")
+LIST_KEYS = ("skip_dates",)
 OPTIONAL_NUMBERS = ("min_temp", "max_temp", "long_absence_temp", "oil_litres_per_hour", "forecast_skip_preheat_high")
 
 
@@ -32,7 +34,9 @@ def _number(v: Any) -> bool:
 def _check_type(path: str, key: str, old: Any, new: Any) -> None:
     if new is None:
         return
-    if isinstance(old, bool):
+    if key in LIST_KEYS:
+        ok = isinstance(new, list)
+    elif isinstance(old, bool):
         ok = isinstance(new, bool)
     elif _number(old) or key in OPTIONAL_NUMBERS:
         ok = _number(new)
@@ -97,9 +101,23 @@ def _check_room(rid: str, patch: dict, current: dict, allowed: set, modes: set) 
 
 def apply_patch(config: dict[str, Any], patch: dict[str, Any], *, create_rooms: bool = False) -> dict[str, Any]:
     """A new config dict with the patch applied and validated. Raises ValueError."""
-    _known("patch", patch, (*SECTIONS, "rooms", "remove_rooms"))
-    current = config_to_dict(config_from_dict(config))
+    _known("patch", patch, (*SECTIONS, "room_defaults", "groups", "rooms", "remove_rooms"))
+    parsed = config_from_dict(config)
+    current = config_to_dict(parsed)
     out = copy.deepcopy(current)
+    template = full_room_dict(*config_from_dict({"rooms": [{"id": "x"}]}).rooms["x"])
+
+    if patch.get("groups") is not None:
+        if not isinstance(patch["groups"], list):
+            raise ValueError("groups: expected a list")
+        out["groups"] = copy.deepcopy(patch["groups"])
+        kept = {g.get("id") for g in out["groups"]}
+        for room in out["rooms"]:  # a deleted group lets its rooms go
+            if room.get("group") not in kept:
+                room.pop("group", None)
+    if patch.get("room_defaults") is not None:
+        _known("room_defaults", patch["room_defaults"], INHERITABLE)
+        _merge(out["room_defaults"], patch["room_defaults"])
 
     for section in SECTIONS:
         changes = patch.get(section)
@@ -115,11 +133,7 @@ def apply_patch(config: dict[str, Any], patch: dict[str, Any], *, create_rooms: 
 
     rooms = {r["id"]: r for r in out["rooms"]}
     modes = set(out["params"].get("house_temps", {}))
-    allowed = {"presence", "stay_rule"}
-    for room in current["rooms"]:
-        allowed |= set(room)
-    if not current["rooms"]:
-        allowed |= set(config_to_dict(config_from_dict({"rooms": [{"id": "x"}]}))["rooms"][0])
+    allowed = {"presence", "stay_rule", *template}
 
     remove = patch.get("remove_rooms") or []
     if not isinstance(remove, list):
@@ -136,7 +150,12 @@ def apply_patch(config: dict[str, Any], patch: dict[str, Any], *, create_rooms: 
             if not create_rooms:
                 raise ValueError(f"there is no room called {rid!r} (rooms: {sorted(rooms)})")
             rooms[rid] = {"id": rid}
-        _check_room(rid, change, rooms[rid], allowed, modes)
+        now = full_room_dict(*parsed.rooms[rid]) if rid in parsed.rooms else {}
+        _check_room(rid, change, {**template, **now}, allowed, modes)
+        # changing part of an inherited table starts from what the room uses now
+        for key in ("ranges", "temp_overrides", "valve_limits", "stay_rule", "presence", "temp_source"):
+            if isinstance(change.get(key), dict) and key not in rooms[rid] and now.get(key):
+                rooms[rid][key] = copy.deepcopy(now[key])
         _merge(rooms[rid], change)
 
     out["rooms"] = list(rooms.values())

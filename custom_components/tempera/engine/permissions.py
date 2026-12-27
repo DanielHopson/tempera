@@ -10,12 +10,12 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .config_io import DAY_NAMES, config_from_dict
+from .config_io import DAY_NAMES, config_from_dict, full_room_dict
 from .room import STEP_LEVELS, STEP_MAX_TEMP, STEP_MIN_TEMP, RoomConfig
 
 COMPONENTS = ("boost", "temporary", "levels", "times")
 LEVELS = ("comfort", "eco")
-MAX_OVERRIDE_MINUTES = 12 * 60
+MAX_OVERRIDE_MINUTES = 24 * 60
 
 
 def default_permissions() -> dict[str, Any]:
@@ -87,6 +87,7 @@ def edit_room(
         raise KeyError(room_id)
     parsed = config_from_dict(out)
     cfg = parsed.rooms[room_id][0]
+    effective = full_room_dict(*parsed.rooms[room_id])  # includes what it inherits
     house = parsed.params.house_temps
     if levels:
         if set(levels) - set(LEVELS):
@@ -96,7 +97,7 @@ def edit_room(
         current.update(new)
         if current["eco"] > current["comfort"]:
             raise ValueError(f"{cfg.name}: eco cannot be warmer than comfort")
-        overrides = room.setdefault("temp_overrides", {})
+        overrides = room.setdefault("temp_overrides", copy.deepcopy(effective["temp_overrides"]))
         for mode, value in new.items():
             overrides.setdefault(mode, {})["home"] = value
     if ranges:
@@ -111,6 +112,6 @@ def edit_room(
                 elif str(target).strip() not in house:
                     target = check_temp(cfg, float(target), "a time range")
                 clean.append([start, end, target])
-            room.setdefault("ranges", {})[day] = clean
+            room.setdefault("ranges", copy.deepcopy(effective["ranges"]))[day] = clean
     config_from_dict(out)  # rejects overlaps and bad times
     return out

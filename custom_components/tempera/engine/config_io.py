@@ -40,12 +40,14 @@ class RoomBinding:
     # While the hub is Active but this room is still Observe (being migrated), the room's demand comes
     # from this entity instead: a climate (hvac_action heating) or a switch/binary sensor/boolean (on).
     legacy_demand_entity: str | None = None
+    group: str | None = None  # id of the group this room belongs to
 
 
 @dataclass(frozen=True)
 class HubSettings:
     mode: str = "observe"
     outdoor_entity: str | None = None
+    weather_entity: str | None = None  # optional: its hourly forecast is used for the graphs
     workday_entity: str | None = None
     long_absence_entity: str | None = None  # on => rooms with a long-absence temperature use it
     anyone_home_entity: str | None = None  # off => Away context
@@ -62,6 +64,61 @@ class FullConfig:
     boiler: BoilerConfig
     driver: DriverSettings
     rooms: dict[str, tuple[RoomConfig, RoomBinding]] = field(default_factory=dict)
+    # Settings every room uses unless it (or its group) says otherwise.
+    room_defaults: dict[str, Any] = field(default_factory=dict)
+    # [{"id", "name", "share": [...SHARED], "settings": {...}}]; a room joins with "group": id
+    groups: tuple[dict[str, Any], ...] = ()
+
+
+# What a group can share, and the room settings that go with each.
+SHARED = {
+    "times": ("ranges", "base", "day_mode", "bank_holiday_follows"),
+    "temperatures": ("temp_overrides", "long_absence_temp", "min_temp", "max_temp"),
+    "presence": ("presence", "presence_on_delay_min", "presence_off_delay_min", "unoccupied_mode"),
+    "heating": (
+        "minutes_per_degree", "dead_time_minutes", "trickle_enabled", "tolerance_lower", "tolerance_upper",
+        "coast_margin", "coef_int", "coef_ext", "valve_policy", "call_open_pct", "min_open_pct", "min_open_trvs",
+        "valve_limits", "window_open_delay_min", "window_close_delay_min", "stale_after_min", "default_on_percent",
+    ),
+}
+INHERITABLE = tuple(k for keys in SHARED.values() for k in keys)
+DAY_MODES = ("single", "weekday_weekend", "weekday_sat_sun", "seven")
+
+
+def _layer(where: str, raw: Any, allowed) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}: expected an object")
+    unknown = set(raw) - set(allowed)
+    if unknown:
+        raise ValueError(f"{where}: unknown setting {sorted(unknown)}")
+    return {k: v for k, v in raw.items() if v is not None}
+
+
+def parse_groups(raw: Any) -> list[dict[str, Any]]:
+    out, seen = [], set()
+    for g in raw or []:
+        gid, name = str(g.get("id", "")).strip(), str(g.get("name", "")).strip()
+        if not gid or not name or gid in seen:
+            raise ValueError("each group needs a name and its own id")
+        seen.add(gid)
+        share = list(g.get("share", ["times"]))
+        if set(share) - set(SHARED):
+            raise ValueError(f"{name}: a group can share {', '.join(SHARED)}")
+        settings = _layer(f"{name} group", g.get("settings"), INHERITABLE)
+        out.append({"id": gid, "name": name, "share": share, "settings": settings})
+    return out
+
+
+def layers_for(defaults: dict, groups: list | tuple, group_id: str | None) -> dict[str, Any]:
+    """What a room inherits: the house defaults, then what its group shares."""
+    out = dict(defaults)
+    for g in groups:
+        if g["id"] == group_id:
+            shared = {k for name in g["share"] for k in SHARED[name]}
+            out.update({k: v for k, v in g["settings"].items() if k in shared})
+    return out
 
 
 def _hhmm(m: int) -> str:
@@ -91,6 +148,38 @@ def _follows(value: Any) -> str | None:
     return value
 
 
+def _dates(raw: Any) -> tuple[date, ...]:
+    return tuple(sorted({date.fromisoformat(d) for d in raw or []}))
+
+
+def _stay(name: str, raw: dict[str, Any]) -> StayRule:
+    days = tuple(sorted(set(raw.get("days") or [])))
+    every = raw.get("every_weeks", 1)
+    if any(isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6 for d in days):
+        raise ValueError(f"{name}: repeat days are numbers 0 (Monday) to 6 (Sunday)")
+    if isinstance(every, bool) or not isinstance(every, int) or not 1 <= every <= 52:
+        raise ValueError(f"{name}: repeat every 1 to 52 weeks")
+    period = raw.get("period_days", 14)
+    if not days and (not isinstance(period, int) or period < 3):
+        raise ValueError(f"{name}: the stay must repeat every 3 days or more")
+    return StayRule(
+        date.fromisoformat(raw["anchor"]), period, days, every,
+        bool(raw.get("first_day_evening_only", True)), bool(raw.get("last_day_morning_only", True)),
+        bool(raw.get("bank_holidays", True)), _dates(raw.get("skip")), _dates(raw.get("extra")),
+    )
+
+
+def _stay_dict(s: StayRule) -> dict[str, Any]:
+    if not s.days:
+        return {"anchor": s.anchor.isoformat(), "period_days": s.period_days}
+    return {
+        "anchor": s.anchor.isoformat(), "days": list(s.days), "every_weeks": s.every_weeks,
+        "first_day_evening_only": s.first_day_evening_only, "last_day_morning_only": s.last_day_morning_only,
+        "bank_holidays": s.bank_holidays, "skip": [d.isoformat() for d in s.skip],
+        "extra": [d.isoformat() for d in s.extra],
+    }
+
+
 def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
     rid = raw["id"]
     old = {"schedule", "steps"} & set(raw)
@@ -101,7 +190,7 @@ def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
         presence = PresenceRule(tuple(raw["presence"]["sources"]), raw["presence"].get("match", "any"))
     stay = None
     if raw.get("stay_rule"):
-        stay = StayRule(date.fromisoformat(raw["stay_rule"]["anchor"]), raw["stay_rule"].get("period_days", 14))
+        stay = _stay(raw.get("name", rid), raw["stay_rule"])
     lo, hi = raw.get("min_temp"), raw.get("max_temp")
     if lo is not None and hi is not None and lo > hi:
         raise ValueError(f"{raw.get('name', rid)}: lowest temperature is above the highest")
@@ -116,6 +205,8 @@ def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
         bank_holiday_follows=_follows(raw.get("bank_holiday_follows")),
         presence=presence,
         stay_rule=stay,
+        skip_dates=_dates(raw.get("skip_dates")),
+        day_mode=raw.get("day_mode"),
         temp_overrides=raw.get("temp_overrides", {}),
         minutes_per_degree=raw.get("minutes_per_degree", 25.0),
         dead_time_minutes=raw.get("dead_time_minutes", 0.0),
@@ -153,11 +244,15 @@ def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
         temp_entities=tuple(temp.get("entities", [])),
         window_entities=tuple(raw.get("windows", [])),
         legacy_demand_entity=raw.get("legacy_demand_entity"),
+        group=raw.get("group"),
     )
+    if cfg.day_mode not in (None, *DAY_MODES):
+        raise ValueError(f"{cfg.name}: day_mode must be one of {', '.join(DAY_MODES)}")
     return cfg, binding
 
 
-def room_to_dict(cfg: RoomConfig, b: RoomBinding) -> dict[str, Any]:
+def full_room_dict(cfg: RoomConfig, b: RoomBinding) -> dict[str, Any]:
+    """Every setting as the room ends up using it, inherited ones included."""
     out: dict[str, Any] = {
         "id": cfg.room_id,
         "name": cfg.name,
@@ -172,6 +267,9 @@ def room_to_dict(cfg: RoomConfig, b: RoomBinding) -> dict[str, Any]:
         "legacy_demand_entity": b.legacy_demand_entity,
         "ranges": ranges_to_dict(cfg.ranges),
         "base": cfg.base,
+        "day_mode": cfg.day_mode,
+        "group": b.group,
+        "skip_dates": [d.isoformat() for d in cfg.skip_dates],
         "bank_holiday_follows": cfg.bank_holiday_follows,
         "dead_time_minutes": cfg.dead_time_minutes,
         "presence_on_delay_min": cfg.presence_on_delay_min,
@@ -201,12 +299,33 @@ def room_to_dict(cfg: RoomConfig, b: RoomBinding) -> dict[str, Any]:
     if cfg.presence:
         out["presence"] = {"sources": list(cfg.presence.sources), "match": cfg.presence.match}
     if cfg.stay_rule:
-        out["stay_rule"] = {"anchor": cfg.stay_rule.anchor.isoformat(), "period_days": cfg.stay_rule.period_days}
+        out["stay_rule"] = _stay_dict(cfg.stay_rule)
+    return out
+
+
+def builtin_room() -> dict[str, Any]:
+    """The values a room has when nothing sets them, for the settings screens."""
+    full = full_room_dict(*room_from_dict({"id": "x"}))
+    return {k: full.get(k) for k in INHERITABLE}
+
+
+def room_to_dict(cfg: RoomConfig, b: RoomBinding, inherited: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What to store for a room: inheritable settings only where they differ from what it would inherit."""
+    full = full_room_dict(cfg, b)
+    base = full_room_dict(*room_from_dict({**(inherited or {}), "id": cfg.room_id}))
+    out = {k: v for k, v in full.items() if k not in INHERITABLE or v != base.get(k)}
+    if "presence" in base and "presence" not in full:
+        out["presence"] = {"sources": [], "match": "any"}  # follows nobody, unlike what it would inherit
+    for k in ("group", "day_mode"):
+        if out.get(k, 0) is None and base.get(k) is None:
+            del out[k]
+    if not out.get("skip_dates"):
+        out.pop("skip_dates", None)
     return out
 
 
 _HUB_FIELDS = {
-    "outdoor_entity", "workday_entity", "long_absence_entity", "anyone_home_entity",
+    "outdoor_entity", "weather_entity", "workday_entity", "long_absence_entity", "anyone_home_entity",
     "holiday_entity", "oil_litres_per_hour", "event_retention_days",
 }
 
@@ -257,14 +376,21 @@ def config_from_dict(raw: dict[str, Any], *, force_observe: bool = False) -> Ful
     params = HubParams(house_temps=matrix, **param_fields)
     boiler = BoilerConfig(**raw.get("boiler", {}))
     driver = DriverSettings(**raw.get("driver", {}))
+    defaults = _layer("room_defaults", raw.get("room_defaults"), INHERITABLE)
+    groups = parse_groups(raw.get("groups"))
+    if defaults:  # refuse a bad default even before any room uses it
+        _check_modes(room_from_dict({**defaults, "id": "house defaults"})[0], matrix)
     rooms: dict[str, tuple[RoomConfig, RoomBinding]] = {}
     for r in raw.get("rooms", []):
-        cfg, binding = room_from_dict(r)
+        gid = r.get("group")
+        if gid and gid not in {g["id"] for g in groups}:
+            raise ValueError(f"{r.get('name', r['id'])}: there is no group {gid!r}")
+        cfg, binding = room_from_dict({**layers_for(defaults, groups, gid), **r})
         _check_modes(cfg, matrix)
         if force_observe and binding.mode != "observe":
             binding = RoomBinding(**{**binding.__dict__, "mode": "observe"})
         rooms[cfg.room_id] = (cfg, binding)
-    return FullConfig(hub, params, boiler, driver, rooms)
+    return FullConfig(hub, params, boiler, driver, rooms, defaults, tuple(groups))
 
 
 def config_to_dict(c: FullConfig) -> dict[str, Any]:
@@ -278,7 +404,9 @@ def config_to_dict(c: FullConfig) -> dict[str, Any]:
         "params": params,
         "boiler": asdict(c.boiler),
         "driver": asdict(c.driver),
-        "rooms": [room_to_dict(cfg, b) for cfg, b in c.rooms.values()],
+        "room_defaults": dict(c.room_defaults),
+        "groups": [dict(g) for g in c.groups],
+        "rooms": [room_to_dict(cfg, b, layers_for(c.room_defaults, c.groups, b.group)) for cfg, b in c.rooms.values()],
     }
 
 

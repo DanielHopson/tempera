@@ -26,3 +26,28 @@ Same shape as `config`, but `rooms` is an object keyed by room id. Objects merge
 Days: `mon`..`sun`, `bank_holiday`. Setting `mode` to `active` on the hub or a room also needs
 `allow_active: true`. `permissions` replaces the whole list:
 `{"groups": {"Kids": ["<user id>"]}, "grants": [{"who": "group:Kids", "rooms": ["lounge"], "can": ["boost"]}]}`.
+
+## Defaults, groups and repeating days
+
+`room_defaults` holds settings every room uses unless it sets its own. `groups` is a list; a room joins one
+with `"group": "<id>"`. A group shares any of `times`, `temperatures`, `presence` and `heating`.
+A room's own setting wins over its group, which wins over the house defaults, which win over built-in values.
+`get_config` leaves out anything a room takes from those.
+
+```json
+{"room_defaults": {"tolerance_lower": 0.4},
+ "groups": [{"id": "bedrooms", "name": "Bedrooms", "share": ["times"],
+             "settings": {"ranges": {"mon": [["07:00", "08:00", "comfort"]]}}}],
+ "rooms": {"spare_room": {"group": "bedrooms"}}}
+```
+
+In `update_config`, `room_defaults` merges and `groups` replaces the whole list. Rooms in a deleted group are
+released and keep only their own settings.
+
+- A time range may end the next day, for example `["22:00", "01:00", "night"]`.
+- `day_mode` (`single`, `weekday_weekend`, `weekday_sat_sun`, `seven`) only changes how the panel shows days.
+- `skip_dates` is a list of dates on which a room's times are ignored.
+- `stay_rule` limits a room to repeating days: `{"anchor": "2027-01-01", "days": [4, 5, 6], "every_weeks": 2,
+  "first_day_evening_only": true, "last_day_morning_only": true, "bank_holidays": true, "skip": [], "extra": []}`.
+  Days count from Monday as 0.
+- `hub.weather_entity` is optional and only improves the predicted graphs.

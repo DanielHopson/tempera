@@ -26,3 +26,16 @@ def make_check_workday(hass: "HomeAssistant") -> Callable[[str, date], Awaitable
         return bool(response[entity_id]["workday"])
 
     return check
+
+
+def make_get_forecast(hass: "HomeAssistant") -> Callable[[str], Awaitable[list[dict[str, Any]]]]:
+    """Read-only: a weather entity's hourly forecast."""
+
+    async def forecast(entity_id: str) -> list[dict[str, Any]]:
+        response = await hass.services.async_call(
+            "weather", "get_forecasts", {"entity_id": entity_id, "type": "hourly"},
+            blocking=True, return_response=True,
+        )
+        return list(response[entity_id]["forecast"])
+
+    return forecast
