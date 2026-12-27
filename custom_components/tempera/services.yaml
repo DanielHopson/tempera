@@ -1,0 +1,75 @@
+discover:
+  name: Discover rooms
+  description: Find rooms from your areas and add the ones with a TRV to Tempera (Observe mode, no schedules yet). Existing rooms are left untouched.
+  fields:
+    include_unsuggested:
+      name: Include other rooms
+      description: Also add areas that only have a thermometer (for example a kitchen heated by open radiators).
+      default: false
+      selector:
+        boolean:
+
+import_config:
+  name: Import config
+  description: Replace Tempera's configuration with a config object (the same format Tempera stores). Everything is forced to Observe mode unless allow_active is true.
+  fields:
+    path:
+      name: Path to a config file
+      description: A JSON file inside your Home Assistant config folder, for example /config/tempera_config.json. Easier than pasting.
+      selector:
+        text:
+    config:
+      name: Config
+      description: The configuration object itself (use this or a path).
+      selector:
+        object:
+    allow_active:
+      name: Allow active
+      description: Keep hub and room modes exactly as written, which can let Tempera control your heating. Leave off until you are ready.
+      default: false
+      selector:
+        boolean:
+
+get_config:
+  name: Get config
+  description: Admin only. Returns the whole configuration, the card permissions and a revision number. Change single items with update_config.
+
+update_config:
+  name: Update config
+  description: Admin only. Change individual settings. Objects merge, lists are replaced, null removes a setting, and rooms are keyed by id (see docs/api.md). Observe and Active modes stay as they are unless you change them.
+  fields:
+    changes:
+      name: Changes
+      description: 'For example {"rooms": {"lounge": {"max_temp": 21}}}'
+      selector:
+        object:
+    permissions:
+      name: Permissions
+      description: Replaces the whole card permission list.
+      selector:
+        object:
+    create_rooms:
+      name: Create rooms
+      description: Allow a room id that does not exist yet to create a room.
+      default: false
+      selector:
+        boolean:
+    allow_active:
+      name: Allow active
+      description: Needed for any change that newly lets Tempera control your heating.
+      default: false
+      selector:
+        boolean:
+    dry_run:
+      name: Dry run
+      description: Check the change and return the result without saving it.
+      default: false
+      selector:
+        boolean:
+    rev:
+      name: Revision
+      description: Optional. Refuse the change if the config has moved on since this revision.
+      selector:
+        number:
+          min: 0
+          mode: box

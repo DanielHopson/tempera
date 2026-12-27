@@ -1,0 +1,124 @@
+"""Tempera: area-based heating management for Home Assistant.
+
+Home Assistant imports are deferred into the functions below so the pure engine in `engine/` can be
+imported and unit tested without Home Assistant installed.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from .const import DOMAIN
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import HomeAssistant, ServiceCall
+
+PLATFORMS = ["sensor", "binary_sensor"]
+
+
+async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bool:
+    """Load storage and start the coordinator. New installs are in Observe mode and write nothing."""
+    from .coordinator import TemperaCoordinator
+    from .storage import TemperaStorage
+
+    storage = TemperaStorage(hass)
+    await storage.async_load()
+    coord = TemperaCoordinator(hass, storage)
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coord
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await coord.async_start()
+    _register_services(hass, entry)
+    if not hass.data.get(f"{DOMAIN}_ws"):
+        from . import ws
+
+        ws.async_register(hass)
+        hass.data[f"{DOMAIN}_ws"] = True
+    from . import panel
+
+    await panel.async_register(hass)
+    return True
+
+
+async def async_unload_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bool:
+    ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    coord = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    if coord is not None:
+        await coord.async_stop()
+    if ok and not hass.data.get(DOMAIN):
+        hass.services.async_remove(DOMAIN, "discover")
+        hass.services.async_remove(DOMAIN, "import_config")
+        hass.services.async_remove(DOMAIN, "get_config")
+        hass.services.async_remove(DOMAIN, "update_config")
+        from . import panel
+
+        panel.async_unregister(hass)
+    return ok
+
+
+def _register_services(hass: "HomeAssistant", entry: "ConfigEntry") -> None:
+    import json
+    from pathlib import Path
+
+    import voluptuous as vol
+    from homeassistant.core import SupportsResponse
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers.service import async_register_admin_service
+
+    from . import api
+
+    async def _discover(call: "ServiceCall") -> None:
+        await api.discover(hass, api.get_coordinator(hass), entry.entry_id, call.data.get("include_unsuggested", False))
+
+    async def _import(call: "ServiceCall") -> None:
+        raw = call.data.get("config")
+        path = call.data.get("path")
+        if raw is None and path:
+            # HA's allow list does not cover the config folder itself, so accept files inside it too.
+            inside = Path(hass.config.config_dir).resolve() in Path(path).resolve().parents
+            if not (inside or hass.config.is_allowed_path(path)):
+                raise HomeAssistantError(f"Tempera: {path} is not in an allowed folder (put it in your config folder)")
+            try:
+                raw = json.loads(await hass.async_add_executor_job(lambda: open(path, encoding="utf-8").read()))
+            except Exception as err:
+                raise HomeAssistantError(f"Tempera: could not read {path}: {err}") from err
+        if raw is None:
+            raise HomeAssistantError("Tempera: give either config or path")
+        if not call.data.get("allow_active", False):
+            # Safe by default: force Observe unless the caller says otherwise.
+            raw = json.loads(json.dumps(raw))
+            raw.setdefault("hub", {})["mode"] = "observe"
+            for r in raw.get("rooms", []):
+                r["mode"] = "observe"
+        try:
+            await api.save_config(hass, api.get_coordinator(hass), entry.entry_id, raw,
+                                  who="import_config", confirm_active=call.data.get("allow_active", False))
+        except (ValueError, PermissionError) as err:
+            raise HomeAssistantError(str(err)) from err
+
+    # Admin only: these change the whole configuration, which the card permissions must not be able to bypass.
+    async def _get(call: "ServiceCall") -> dict:
+        return api.read_config(api.get_coordinator(hass))
+
+    async def _update(call: "ServiceCall") -> dict:
+        try:
+            return await api.update_config(
+                hass, api.get_coordinator(hass), entry.entry_id,
+                changes=call.data.get("changes"), permissions=call.data.get("permissions"),
+                create_rooms=call.data["create_rooms"], allow_active=call.data["allow_active"],
+                rev=call.data.get("rev"), dry_run=call.data["dry_run"])
+        except (ValueError, PermissionError) as err:
+            raise HomeAssistantError(f"Tempera: {err}") from err
+
+    async_register_admin_service(hass, DOMAIN, "get_config", _get, supports_response=SupportsResponse.ONLY)
+    async_register_admin_service(
+        hass, DOMAIN, "update_config", _update, supports_response=SupportsResponse.OPTIONAL,
+        schema=vol.Schema({
+            vol.Optional("changes"): dict, vol.Optional("permissions"): dict, vol.Optional("rev"): int,
+            vol.Optional("create_rooms", default=False): bool, vol.Optional("allow_active", default=False): bool,
+            vol.Optional("dry_run", default=False): bool,
+        }))
+    async_register_admin_service(hass, DOMAIN, "discover", _discover,
+                                 schema=vol.Schema({vol.Optional("include_unsuggested", default=False): bool}))
+    async_register_admin_service(hass, DOMAIN, "import_config", _import,
+                                 schema=vol.Schema({vol.Optional("config"): dict, vol.Optional("path"): str,
+                                                    vol.Optional("allow_active", default=False): bool}))

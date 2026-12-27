@@ -1,0 +1,220 @@
+"""Websocket API used by the Tempera panels. Reads are open to any logged-in user; everything that
+changes configuration is checked here on the backend, not just hidden in the UI."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from . import api
+from .const import DOMAIN
+from .engine.config_io import config_to_dict
+from .engine.permissions import validate_permissions
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+
+def async_register(hass: "HomeAssistant") -> None:
+    import voluptuous as vol
+    from homeassistant.components import websocket_api
+
+    def _admin_ok(connection, coord) -> bool:
+        u = connection.user
+        return api.has_admin_access(u.is_admin, u.id, coord.storage.config.get("admin_users", []))
+
+    def _entry_id(hass_: "HomeAssistant") -> str:
+        return next(iter(hass_.data[DOMAIN]))
+
+    def _view(coord, connection) -> dict:
+        u = connection.user
+        return coord.panel_state(_admin_ok(connection, coord), u.id, u.is_admin)
+
+    def _may(coord, connection, msg, component: str) -> bool:
+        """Checked here, not just hidden in the card."""
+        u = connection.user
+        if msg["room_id"] not in coord.config.rooms:
+            connection.send_error(msg["id"], "not_found", "Unknown room")
+            return False
+        if component in coord.can(u.id, u.is_admin, msg["room_id"]):
+            return True
+        connection.send_error(msg["id"], "unauthorized", "You are not allowed to change that in this room")
+        return False
+
+    def _need_coord(hass_, connection, msg):
+        coord = api.get_coordinator(hass_)
+        if coord is None:
+            connection.send_error(msg["id"], "not_ready", "Tempera is not set up")
+        return coord
+
+    def _need_admin(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if coord is None:
+            return None
+        if not _admin_ok(connection, coord):
+            connection.send_error(msg["id"], "unauthorized", "Tempera admin access required")
+            return None
+        return coord
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/state"})
+    @websocket_api.async_response
+    async def ws_state(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if coord:
+            connection.send_result(msg["id"], _view(coord, connection))
+
+    @websocket_api.websocket_command(
+        {vol.Required("type"): "tempera/boost", vol.Required("room_id"): str, vol.Optional("cancel", default=False): bool}
+    )
+    @websocket_api.async_response
+    async def ws_boost(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if coord and _may(coord, connection, msg, "boost"):
+            await coord.async_boost(msg["room_id"], msg["cancel"])
+            connection.send_result(msg["id"], _view(coord, connection))
+
+    @websocket_api.websocket_command({
+        vol.Required("type"): "tempera/set_temperature", vol.Required("room_id"): str,
+        vol.Required("temperature"): vol.Any(None, vol.Coerce(float)), vol.Optional("minutes", default=60): vol.Coerce(float),
+    })
+    @websocket_api.async_response
+    async def ws_set_temperature(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if not (coord and _may(coord, connection, msg, "temporary")):
+            return
+        try:
+            await coord.async_set_temperature(msg["room_id"], msg["temperature"], msg["minutes"], connection.user.name or "a card")
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid", str(err))
+            return
+        connection.send_result(msg["id"], _view(coord, connection))
+
+    @websocket_api.websocket_command({
+        vol.Required("type"): "tempera/edit_room", vol.Required("room_id"): str,
+        vol.Optional("levels"): {str: vol.Coerce(float)}, vol.Optional("ranges"): {str: list},
+    })
+    @websocket_api.async_response
+    async def ws_edit_room(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if not coord:
+            return
+        for key, component in (("levels", "levels"), ("ranges", "times")):
+            if msg.get(key) and not _may(coord, connection, msg, component):
+                return
+        try:
+            await coord.async_edit_room(msg["room_id"], levels=msg.get("levels"), ranges=msg.get("ranges"),
+                                        who=connection.user.name or "a card")
+        except KeyError:
+            connection.send_error(msg["id"], "not_found", "Unknown room")
+            return
+        except (TypeError, ValueError) as err:
+            connection.send_error(msg["id"], "invalid", str(err))
+            return
+        connection.send_result(msg["id"], _view(coord, connection))
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/get_permissions"})
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_get_permissions(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if coord:
+            connection.send_result(msg["id"], coord.permissions())
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/set_permissions", vol.Required("permissions"): dict})
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_permissions(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if not coord:
+            return
+        try:
+            coord.storage.config["permissions"] = validate_permissions(msg["permissions"])
+        except (AttributeError, TypeError, ValueError) as err:
+            connection.send_error(msg["id"], "invalid", str(err))
+            return
+        await coord.storage.async_save_config()
+        connection.send_result(msg["id"], {"saved": True})
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/get_config"})
+    @websocket_api.async_response
+    async def ws_get_config(hass_, connection, msg):
+        coord = _need_admin(hass_, connection, msg)
+        if coord:
+            connection.send_result(msg["id"], {
+                "config": config_to_dict(coord.config),
+                "rev": coord.storage.config.get("rev", 0),
+                "admin_users": coord.storage.config.get("admin_users", []),
+                "entities": [
+                    {"id": st.entity_id, "name": st.name, "device_class": st.attributes.get("device_class")}
+                    for st in sorted(hass_.states.async_all(), key=lambda st: st.entity_id)
+                ],
+            })
+
+    @websocket_api.websocket_command(
+        {vol.Required("type"): "tempera/save_config", vol.Required("config"): dict, vol.Optional("confirm_active", default=False): bool, vol.Optional("rev"): int}
+    )
+    @websocket_api.async_response
+    async def ws_save_config(hass_, connection, msg):
+        coord = _need_admin(hass_, connection, msg)
+        if not coord:
+            return
+        if "rev" in msg and msg["rev"] != coord.storage.config.get("rev", 0):
+            connection.send_error(msg["id"], "stale", "Settings were changed elsewhere since you opened this page. Reload it and try again.")
+            return
+        try:
+            await api.save_config(hass_, coord, _entry_id(hass_), msg["config"],
+                                  who=connection.user.name or "panel", confirm_active=msg["confirm_active"])
+        except PermissionError:
+            connection.send_error(msg["id"], "confirm_required", "This change would let Tempera control your heating. Confirm to continue.")
+            return
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_config", str(err))
+            return
+        connection.send_result(msg["id"], {"saved": True})
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/discover", vol.Optional("include_unsuggested", default=False): bool})
+    @websocket_api.async_response
+    async def ws_discover(hass_, connection, msg):
+        coord = _need_admin(hass_, connection, msg)
+        if coord:
+            connection.send_result(msg["id"], await api.discover(hass_, coord, _entry_id(hass_), msg["include_unsuggested"]))
+
+    @websocket_api.websocket_command(
+        {vol.Required("type"): "tempera/events", vol.Optional("room"): str, vol.Optional("limit", default=100): vol.All(int, vol.Range(min=1, max=500))}
+    )
+    @websocket_api.async_response
+    async def ws_events(hass_, connection, msg):
+        coord = _need_admin(hass_, connection, msg)
+        if coord:
+            evs = coord.events.query(room=msg.get("room"), limit=msg["limit"])
+            connection.send_result(msg["id"], [e.to_dict() for e in evs])
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/rollups", vol.Optional("days", default=14): vol.All(int, vol.Range(min=1, max=366))})
+    @websocket_api.async_response
+    async def ws_rollups(hass_, connection, msg):
+        coord = _need_admin(hass_, connection, msg)
+        if coord:
+            days = sorted(coord.rollups.days.items(), reverse=True)[: msg["days"]]
+            connection.send_result(msg["id"], [{"date": d.isoformat(), **r.to_dict()} for d, r in days])
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/users"})
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_users(hass_, connection, msg):
+        users = await hass_.auth.async_get_users()
+        connection.send_result(msg["id"], [
+            {"id": u.id, "name": u.name, "is_admin": u.is_admin}
+            for u in users if u.is_active and not u.system_generated
+        ])
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/set_admin_users", vol.Required("users"): [str]})
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_admin_users(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if coord:
+            coord.storage.config["admin_users"] = list(msg["users"])
+            await coord.storage.async_save_config()
+            connection.send_result(msg["id"], {"saved": True})
+
+    for cmd in (ws_state, ws_boost, ws_get_config, ws_save_config, ws_discover, ws_events, ws_rollups, ws_users, ws_set_admin_users,
+                ws_set_temperature, ws_edit_room, ws_get_permissions, ws_set_permissions):
+        websocket_api.async_register_command(hass, cmd)

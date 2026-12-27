@@ -1,0 +1,13 @@
+"""Constants for Tempera."""
+
+DOMAIN = "tempera"
+NAME = "Tempera"
+
+STORAGE_VERSION = 1
+STORAGE_KEY_CONFIG = f"{DOMAIN}.config"
+STORAGE_KEY_EVENTS = f"{DOMAIN}.events"
+STORAGE_KEY_ROLLUPS = f"{DOMAIN}.rollups"
+
+DEFAULT_EVENT_RETENTION_DAYS = 90
+# Platforms that never represent a physical thermostat or thermometer.
+DEFAULT_IGNORE_PLATFORMS = ("template", "min_max", "statistics", "filter", "derivative", "integration")
