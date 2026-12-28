@@ -502,6 +502,22 @@ export const STYLE = `
   .results { max-height:220px; overflow:auto; }
   .results button { display:block; width:100%; text-align:left; padding:8px; border:0; border-bottom:1px solid var(--divider-color); background:var(--card-background-color,#fff); color:var(--primary-text-color); cursor:pointer; font:inherit; }
   .evmsg { word-break:break-word; }
+  header button.helpbtn { width:36px; height:36px; padding:0; border-radius:18px; font-weight:700; }
+  header button.helpbtn.on { background:#fff; color:var(--primary-color); }
+  .banner.help p { margin:4px 0; }
+  .tag { align-self:flex-start; border:1px solid var(--info-color, #1976d2); border-radius:12px; padding:2px 10px; font-size:12px; color:var(--secondary-text-color); }
+  .subtabs { display:flex; gap:4px; }
+  .subtabs button { flex:1; padding:0 4px; }
+  .menurow { display:flex; align-items:center; gap:10px; width:100%; text-align:left; font:inherit; color:inherit; cursor:pointer; min-height:56px; padding:10px 14px; border:0; border-radius:14px; background:var(--card-background-color,#fff); box-shadow:var(--ha-card-box-shadow, 0 1px 3px rgba(0,0,0,.2)); }
+  .menurow span { flex:1; min-width:0; } .menurow small { display:block; color:var(--secondary-text-color); font-size:12px; }
+  .menurow i { font-style:normal; font-size:22px; color:var(--secondary-text-color); }
+  details.tip { display:inline; background:none; box-shadow:none; border-radius:0; }
+  details.tip > summary { display:inline-block; list-style:none; padding:2px 6px; font-weight:400; color:var(--primary-color); }
+  details.tip > summary::-webkit-details-marker { display:none; }
+  details.tip > span { display:block; font-size:12px; font-weight:400; color:var(--secondary-text-color); padding:2px 0 4px; }
+  .daybar { position:relative; display:flex; height:22px; border-radius:6px; overflow:hidden; background:var(--primary-background-color); }
+  .daybar span { font-size:10px; line-height:22px; color:#fff; overflow:hidden; white-space:nowrap; text-align:center; }
+
   pre { margin:4px 0 0; padding:8px; background:var(--primary-background-color); border-radius:6px; overflow:auto; font-size:12px; }
   .savebar { position:sticky; bottom:0; display:flex; gap:8px; padding:8px 0; background:var(--primary-background-color); z-index:4; }
   .savebar .btn { flex:1; }
@@ -563,7 +579,7 @@ const BOX = 'style="min-height:40px;font:inherit;max-width:100%"';
 const ROW = 'style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"';
 
 /** The whole-house mode buttons, the end time of the mode that is on, and bookings. */
-export function houseControl(hub) {
+export function houseControl(hub, { booking = true } = {}) {
   if (!hub.house_mode) return "";
   const modes = hub.house_modes || [];
   const button = (m) => `<button class="btn ${hub.house_mode === m.id ? "" : "secondary"}" data-action="house" data-mode="${esc(m.id)}" aria-pressed="${hub.house_mode === m.id}" ${m.can ? "" : "disabled"}>${esc(m.name)}</button>`;
@@ -574,7 +590,7 @@ export function houseControl(hub) {
   const booked = (hub.bookings || []).map((b) => `<div ${ROW}><span style="flex:1">${esc(b.name)}: ${esc(when(b.start))} to ${esc(when(b.end))}</span>
     <button class="btn secondary" data-action="unbook" data-booking="${esc(b.id)}" ${modes.find((m) => m.id === b.mode)?.can ? "" : "disabled"}>Cancel</button></div>`).join("");
   const bookable = modes.filter((m) => m.id !== "schedule" && m.can);
-  const form = !bookable.length ? "" : `<details data-key="booking" style="margin-top:8px"><summary>Book a mode in advance</summary>
+  const form = !booking || !bookable.length ? "" : `<details data-key="booking" style="margin-top:8px"><summary>Book a mode in advance</summary>
     <div ${ROW}><select data-house="book-mode" aria-label="Mode" ${BOX}>${bookable.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></div>
     <div ${ROW}><span>From</span><input type="datetime-local" data-house="book-start" aria-label="From" ${BOX}></div>
     <div ${ROW}><span>To</span><input type="datetime-local" data-house="book-end" aria-label="To" ${BOX}>
@@ -596,48 +612,141 @@ export function houseMessage(button, root) {
   return start && end ? { type: "tempera/book_mode", mode: value("book-mode"), start, end } : null;
 }
 
+// ------------------------------------------------------------------ copying times
+
+/** Give each target its own copy of a schedule. `values` are the source's effective settings. */
+export function copyTimes(keys, values, targets) {
+  for (const target of targets) {
+    for (const k of keys) {
+      if (values[k] === undefined || values[k] === null) delete target[k];
+      else target[k] = clone(values[k]);
+    }
+  }
+}
+
+/** One day's times copied onto other days. */
+export function copyDay(ranges, from, days) {
+  const out = clone(ranges || {});
+  for (const d of days) out[d] = clone(out[from] || []);
+  return out;
+}
+
+/** A day as pieces to draw as a bar: [{ from, to, t }] in minutes, gaps filled with the rest-of-day type. */
+export function daySegments(rows, base) {
+  const list = toList(rows), out = [];
+  let at = 0;
+  // the last block of a day may run past midnight: show its morning part at the start
+  const late = list.find((x) => x.e > 1440);
+  if (late) { out.push({ from: 0, to: late.e - 1440, t: late.t }); at = late.e - 1440; }
+  for (const x of list) {
+    const from = Math.max(at, x.s), to = Math.min(1440, x.e);
+    if (to <= from) continue;
+    if (from > at) out.push({ from: at, to: from, t: base });
+    out.push({ from, to, t: x.t });
+    at = to;
+  }
+  if (at < 1440) out.push({ from: at, to: 1440, t: base });
+  return out;
+}
+
+/** Identical log lines next to each other become one, with a count. Times are ignored. */
+export function groupEvents(events) {
+  const out = [];
+  const seen = new Map();
+  for (const e of events || []) {
+    const key = `${e.kind}|${e.room || ""}|${e.message}`;
+    const at = seen.get(key);
+    if (at !== undefined && e.kind === "would_call") { out[at].count += 1; continue; }
+    seen.set(key, out.length);
+    out.push({ ...e, count: 1 });
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ help
 
 const HELP = {
-  rooms: [
-    "− and + hold a temperature until the next scheduled change. Advance starts the next setting early. Boost is a short burst of heat.",
+  home: [
+    "\u2212 and + hold a temperature until the next scheduled change. Tap a room's name for Advance, Boost, its times, learning and settings.",
     "The mode buttons change the whole house. One mode is on at a time, and Schedule is your normal week.",
-    "Give a mode an end time and rooms start warming early enough to be back on schedule. Book a mode to start and end it by itself.",
+    "On the graphs: orange is the target, blue is the room (dashed is predicted), grey is outside, and shading shows heating.",
+  ],
+  room: [
+    "Now: change the temperature for a while. Times: this room's own schedule. Learning: how fast it warms. Settings: devices, presence and who can change it.",
+    "Advance starts the next scheduled setting early. Boost is a short burst of heat. Skip tomorrow leaves tomorrow at the rest-of-day temperature.",
+  ],
+  schedules: [
+    "Every schedule in one place. Edit changes one. Copy puts its times on other rooms, groups or the house.",
+    "A room uses its own times, or its group's (if the group shares times), or the house times.",
+    "The bar shows one day. Pick the day at the top.",
   ],
   schedule: [
-    "Choose what you are editing at the top. A room uses its own times, or its group's (if the group shares times), or the house defaults.",
     "Each coloured block is a time with a temperature type. Outside the blocks the room uses \u201cRest of the day\u201d.",
+    "Drag \u2016 for start and end. Drag a block sideways to move it, or up and down to change its type. The sliders do the same.",
+    "Copy this day puts these times on other days. Copy to rooms puts the whole week somewhere else.",
     "A mode can replace these times while it is on. The times here stay as they are.",
   ],
   modes: [
+    "One mode is on at a time. Give it an end time and rooms warm early enough to be back on schedule.",
+    "Book a mode to start and end it by itself. Open a mode to change what it does.",
+  ],
+  mode: [
     "\u201cWhole house\u201d is what every room does in this mode. Set a floor, group or room only where you want something different.",
     "If more than one is set, a room beats its group, a group beats its floor, and a floor beats the whole house.",
     "Anything the mode leaves unset comes from the mode it starts from, then the normal schedule.",
     "Example: for a pet sitter, leave Whole house on the normal schedule and set only the empty bedrooms to frost.",
   ],
-  groups: [
-    "Floors set the headings and the order rooms are shown in.",
-    "A group lets several rooms share settings. Choose what it shares. A room's own setting still wins.",
-    "Modes can set a whole floor or group at once.",
+  oil: [
+    "\u201cWould\u201d is Tempera's own logic. \u201cActual\u201d is your real boiler switch.",
+    "In Observe this is a rough guide only, because your current system is what warms the rooms.",
   ],
   learning: [
     "Tempera measures how each room really warms and cools. It never turns the heating on to learn.",
     "Suggest: you press Apply to use what it found. Auto: it applies small steps itself. Undo puts the last change back.",
     "Relearn forgets what was learned. Learn from history starts from what Home Assistant still remembers.",
   ],
-  settings: [
-    "Choose what the settings are for at the top: a room, a group, all rooms, or the boiler and house sensors.",
-    "A room's own setting wins over its group's, which wins over the house defaults.",
-    "Temperature types (the numbers behind comfort, eco and so on) are under House defaults.",
+  log: ["What Tempera decided and why, newest first. Repeated lines are grouped. Tap Details for the numbers behind a line."],
+  setup: ["Things you set once. Day-to-day changes are on Home, Schedule and Modes."],
+  temps: [
+    "A temperature type is a name for a temperature, such as comfort or eco. Times and modes use the names, so changing a number here changes them all.",
+    "Each type also has an away and a holiday temperature.",
+  ],
+  rooms: [
+    "Floors set the headings and the order rooms are shown in.",
+    "A group lets several rooms share settings. Choose what it shares. A room's own setting still wins.",
+    "Tap a room to set its valves and sensors.",
+  ],
+  group: ["What this group sets for its rooms. A room's own setting still wins."],
+  boiler: ["The boiler switch and the house sensors. Observe only watches; Active lets Tempera control rooms marked Live."],
+  access: ["Home Assistant administrators can always do everything. Here you let other people in, or let them change rooms."],
+  advanced: [
+    "Most people never need these. Each has a sensible built-in value.",
+    "These apply to every room that does not have its own.",
   ],
 };
 
-/** The fold-away "How this works" box at the top of a page. */
-export function helpBox(page, open = false) {
-  const lines = HELP[page];
-  if (!lines) return "";
-  return `<details data-key="help:${page}" ${open ? "open" : ""}><summary>? How this works</summary><div class="body">${lines.map((l) => `<span class="muted">${esc(l)}</span>`).join("")}</div></details>`;
+/** The help for a page, shown when the ? in the title bar is on. */
+export function helpPanel(page, on) {
+  const lines = on ? HELP[page] : null;
+  return lines ? `<div class="banner help">${lines.map((l) => `<p>${esc(l)}</p>`).join("")}</div>` : "";
 }
+
+/** A small \u24d8 that unfolds one sentence. Works by tap as well as by mouse. */
+export function tip(key, text) {
+  return `<details class="tip" data-key="tip:${esc(key)}"><summary aria-label="Help" title="${esc(text)}">\u24d8</summary><span>${esc(text)}</span></details>`;
+}
+
+/** A row of sub tabs. `items` are [id, label]. */
+export function subTabs(items, active, action = "sub") {
+  return `<div class="subtabs">${items.map(([id, label]) => `<button class="chip ${id === active ? "on" : ""}" data-action="${action}" data-sub="${esc(id)}" aria-current="${id === active}">${esc(label)}</button>`).join("")}</div>`;
+}
+
+/** A tappable line that opens another page. */
+export function menuRow(label, note, attrs) {
+  return `<button class="menurow" ${attrs}><span><b>${esc(label)}</b>${note ? `<small>${esc(note)}</small>` : ""}</span><i>\u203a</i></button>`;
+}
+
+export const ROOM_TABS = [["now", "Now"], ["times", "Times"], ["learning", "Learning"], ["settings", "Settings"]];
 
 /** Redraw without closing what was opened or losing what was typed into a booking. */
 export function keepState(root, draw) {

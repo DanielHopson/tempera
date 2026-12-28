@@ -1,13 +1,13 @@
 /* Tempera panels: plain ES module web components, no build step.
  * - <tempera-home-panel>  : the rooms, for everyone
- * - <tempera-admin-panel> : schedule, groups and settings for admins and named users (tempera-admin.js)
+ * - <tempera-admin-panel> : schedule, modes, insights and setup for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.9.2";
-import { Base } from "./tempera-base.js?v=0.9.2";
-import { activeType, advanceLabel, headed, HOUSE_ACTIONS, helpBox, houseControl, houseMessage, keepState,
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.10.0";
+import { Base } from "./tempera-base.js?v=0.10.0";
+import { activeType, advanceLabel, headed, HOUSE_ACTIONS, helpPanel, houseControl, houseMessage, keepState, ROOM_TABS, subTabs,
   STYLE, addDays, cap, dayGraph, duration, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.9.2";
+} from "./tempera-lib.js?v=0.10.0";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
@@ -50,6 +50,7 @@ class TemperaHomePanel extends Base {
     this.roomId = null;
     this.offset = 0;
     this.cursor = null;
+    this.helpOpen = false;
     this.hold = "next";
     this.holdAt = "23:00";
     this.days = {};
@@ -159,7 +160,11 @@ class TemperaHomePanel extends Base {
       return msg ? this._do(msg) : undefined;
     }
     switch (action) {
-      case "nav": return tab === "rooms" ? this._open("/tempera", "rooms") : this._go(`/tempera-admin/${tab}`);
+      case "nav": return tab === "home" ? this._open("/tempera", "rooms") : this._go(`/tempera-admin/${tab}`);
+      case "help": this.helpOpen = !this.helpOpen; return this._render(true);
+      case "home": return this._open("/tempera", "rooms");
+      case "roomtab": return b.dataset.sub === "now" ? undefined : this._go(`/tempera-admin/room/${this.roomId}/${b.dataset.sub}`);
+      case "modes": return this._go("/tempera-admin/modes");
       case "open": return this._open(`/tempera/room/${room}`, "room", room);
       case "nudge": return this._nudge(r, Number(by));
       case "resume": delete this.pending[room]; return this._do({ type: "tempera/set_temperature", room_id: room, temperature: null });
@@ -195,6 +200,7 @@ class TemperaHomePanel extends Base {
 
   async _open(path, view, id) {
     this.view = view;
+    this.helpOpen = false;
     if (id) this.roomId = id;
     this.offset = 0;
     this.cursor = null;
@@ -239,8 +245,9 @@ class TemperaHomePanel extends Base {
     if (this._error) body += `<div class="banner err">${esc(this._error)}</div>`;
     if (!s) body += `<p class="muted">Loading…</p>`;
     else body += this.view === "room" && this._room(this.roomId) ? this._roomView(this._room(this.roomId)) : this._roomsView();
-    const nav = s?.admin ? this._nav("rooms") : "";
-    const html = `<style>${STYLE}</style>${this._header("Tempera")}${nav}<main>${body}</main>`;
+    const nav = s?.admin ? this._nav("home") : "";
+    const help = helpPanel(this.view === "room" ? "room" : "home", this.helpOpen);
+    const html = `<style>${STYLE}</style>${this._header("Tempera", this.helpOpen)}${nav}<main>${help}${body}</main>`;
     if (html !== this._html) {
       this._html = html;
       keepState(this.shadowRoot, () => { this.shadowRoot.innerHTML = html; });
@@ -253,15 +260,13 @@ class TemperaHomePanel extends Base {
     const observe = h.mode !== "active";
     const actual = h.actual_boiler_on == null ? "" : `<span class="muted">Actually ${h.actual_boiler_on ? "on" : "off"}</span>`;
     return `
-      <div class="banner">${observe ? "<b>Observe mode.</b> Tempera is watching only, not controlling your heating." : "Tempera is controlling the rooms marked Live."}</div>
+      <span class="tag" title="${observe ? "Tempera is watching only, not controlling your heating." : "Tempera is controlling the rooms marked Live."}">${observe ? "Observe: watching only, not controlling" : "Active: controlling rooms marked Live"}</span>
       <div class="card between" style="flex-direction:row"><span>Boiler ${observe ? "would be" : "is"} <b>${h.boiler_would_fire ? "on" : "off"}</b></span>${observe ? actual : ""}</div>
-      <div class="card">${houseControl(h)}</div>
+      <div class="card">${houseControl(h, { booking: !s.admin })}${s.admin && h.house_mode ? `<button class="link" data-action="modes">Book a mode ahead ›</button>` : ""}</div>
       ${h.suggestion ? `<div class="banner warn">${esc(h.suggestion)}</div>` : ""}
       <div class="between"><h2 style="margin:0;font-size:20px">${esc(now.toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" }))}</h2>
         <span class="muted">${h.outdoor == null ? "" : `Outside ${fmtSet(h.outdoor)}`}${h.context !== "home" ? ` · House ${esc(h.context)}` : ""}</span></div>
-      ${helpBox("rooms")}
-      ${this._legend()}
-      ${s.rooms.length ? headed(s.rooms, s.groups).map((h) => `${h.floor ? `<h2 style="margin:8px 0 0">${esc(h.floor)}</h2>` : ""}${h.group ? `<h3 style="margin:2px 0 0;font-size:14px;color:var(--primary-color)">${esc(h.group)}</h3>` : ""}${this._roomCard(h.room)}`).join("") : `<p class="muted">No rooms set up yet.${s.admin ? " Open Settings to add rooms." : ""}</p>`}`;
+      ${s.rooms.length ? headed(s.rooms, s.groups).map((h) => `${h.floor ? `<h2 style="margin:8px 0 0">${esc(h.floor)}</h2>` : ""}${h.group ? `<h3 style="margin:2px 0 0;font-size:14px;color:var(--primary-color)">${esc(h.group)}</h3>` : ""}${this._roomCard(h.room)}`).join("") : `<p class="muted">No rooms set up yet.${s.admin ? " Open Setup to add rooms." : ""}</p>`}`;
   }
 
   _legend() {
@@ -330,7 +335,9 @@ class TemperaHomePanel extends Base {
       : d?.forecast ? "Predicted from the forecast" : "Predicted, if it stays this cold outside";
     const holds = [["next", "Next change"], ["1h", "1 hour"], ["3h", "3 hours"], ["time", "A time"]];
     return `
+      <button class="link" data-action="home">‹ Home</button>
       <label class="f"><span>Room</span><select id="room">${[...new Set(s.rooms.map((x) => x.floor))].map((f) => { const opts = s.rooms.filter((x) => x.floor === f).map((x) => `<option value="${esc(x.id)}" ${x.id === r.id ? "selected" : ""}>${esc(x.name)}</option>`).join(""); return s.rooms.some((x) => x.floor) ? `<optgroup label="${esc(f || "Other")}">${opts}</optgroup>` : opts; }).join("")}</select></label>
+      ${s.admin ? subTabs(ROOM_TABS, "now", "roomtab") : ""}
       ${warnings(r).map((w) => `<div class="alert" role="status">${esc(w)}</div>`).join("")}
       <div class="card" style="align-items:center">
         <span class="muted">Room now <b>${fmtTemp(r.current)}</b></span>

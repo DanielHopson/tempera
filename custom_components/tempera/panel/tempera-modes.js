@@ -1,5 +1,5 @@
 /* The Modes page: add, copy, change and delete house modes. */
-import { clone, esc, modeNames, slugify } from "./tempera-lib.js?v=0.9.2";
+import { clone, esc, houseControl, menuRow, modeNames, slugify, tip } from "./tempera-lib.js?v=0.10.0";
 
 const CONTEXT_LABEL = [["home", "At home"], ["away", "Away"], ["holiday", "On holiday"]];
 const WHO_LABEL = [["rooms", "Anyone who can change every room"], ["everyone", "Everyone"], ["admins", "Admins only"], ["people", "Chosen people"]];
@@ -72,7 +72,7 @@ function modeCard(panel, mode, i) {
     const count = Object.keys(mode[scope] || {}).length;
     return panel._details(`mode:${mode.id}:${scope}`, `${title}${count ? ` (${count} set)` : ""}`, list.map((x) => set(scope, x.id, x.name)).join(""));
   }).join("");
-  return panel._details(`mode:${mode.id}`, mode.name, `
+  return `<div class="card">
     <label class="f"><span>Name</span><input type="text" value="${esc(mode.name)}" ${data("name")}></label>
     <label class="f"><span>Starts from</span><select ${data("base")}>${options(bases, mode.base || "schedule")}</select><small>Anything this mode does not set comes from here</small></label>
     ${set("house", "", "Whole house", "What every room does, unless its floor, group or room is set below")}
@@ -88,14 +88,30 @@ function modeCard(panel, mode, i) {
     <div class="between">
       <button class="link" data-action="movemode" data-i="${i}" data-by="-1" ${i ? "" : "disabled"}>Move up</button>
       <button class="link" data-action="copymode" data-i="${i}">Copy</button>
-      <button class="link" data-action="delmode" data-i="${i}">Delete</button></div>`);
+      <button class="link" data-action="delmode" data-i="${i}">Delete</button></div></div>`;
 }
+
+const summary = (modes, mode) => {
+  const parts = [mode.house ? "Changes the whole house" : "Follows the schedule"];
+  const n = ["floors", "groups", "rooms"].reduce((a, k) => a + Object.keys(mode[k] || {}).length, 0);
+  if (n) parts.push(`${n} exception${n === 1 ? "" : "s"}`);
+  if (mode.nobody_home) parts.push("starts when nobody is home");
+  return parts.join(" · ");
+};
 
 export function modesPage(panel) {
   const modes = (panel.cfg.house_modes ||= []);
-  return `<h2>Modes</h2><span class="muted">One mode is on at a time. Open one to change what it does.</span>
-    ${modes.map((m, i) => modeCard(panel, m, i)).join("")}
+  const now = panel.live?.hub ? `<div class="card"><h2>Now ${tip("modenow", "Tap a mode to switch to it. Then you can give it an end time, or book one for later.")}</h2>${houseControl(panel.live.hub)}</div>` : "";
+  return `${now}<h2 style="margin:4px 0 0;font-size:18px">Your modes</h2>
+    ${modes.map((m) => menuRow(m.name, summary(modes, m), `data-action="openmode" data-id="${esc(m.id)}"`)).join("")}
     <button class="btn secondary" data-action="addmode">+ New mode</button>`;
+}
+
+export function modePage(panel, id) {
+  const modes = (panel.cfg.house_modes ||= []);
+  const i = modes.findIndex((m) => m.id === id);
+  const back = `<button class="link" data-action="to" data-path="modes">‹ All modes</button>`;
+  return i < 0 ? `${back}<p class="muted">That mode no longer exists.</p>` : `${back}<h2 style="margin:0">${esc(modes[i].name)}</h2>${modeCard(panel, modes[i], i)}`;
 }
 
 function freshId(modes, name) {
@@ -129,11 +145,11 @@ export function modeAction(panel, d) {
     const made = mode ? { ...clone(mode), id, name, nobody_home: false } : { id, name, base: "schedule", who: "rooms", ready_for_end: true };
     if (mode) delete made.entity;
     modes.push(made);
-    panel.open.add(`mode:${id}`);
+    panel.to(`modes/${id}`);
   } else if (d.action === "delmode") {
     const built = modes.filter((m) => m.base === mode.id).map((m) => m.name);
     if (built.length) panel.msg = { kind: "err", text: `${built.join(", ")} starts from ${mode.name}. Change that first.` };
-    else if (confirm(`Delete the ${mode.name} mode?`)) modes.splice(i, 1);
+    else if (confirm(`Delete the ${mode.name} mode?`)) { modes.splice(i, 1); panel.to("modes"); }
   } else if (d.action === "movemode") {
     modes.splice(i + Number(d.by), 0, ...modes.splice(i, 1));
   } else {

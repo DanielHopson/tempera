@@ -1,15 +1,17 @@
-/* Schedule, Groups and Settings, plus the log, stats and access pages.
+/* Schedule, Modes, Insights, Setup and the admin tabs of a room.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.9.2";
+import { Base } from "./tempera-base.js?v=0.10.0";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
   matchEntities, modeNames, moveRange, nearestType, newModeError, niceDay, normalise, ownValues, parseList,
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
-  helpBox, stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
-} from "./tempera-lib.js?v=0.9.2";
-import { modeAction, modesPage, modeValue } from "./tempera-modes.js?v=0.9.2";
+  stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
+  ROOM_TABS, groupEvents, helpPanel, houseMessage, HOUSE_ACTIONS, keepState, menuRow, subTabs, tip,
+} from "./tempera-lib.js?v=0.10.0";
+import { modeAction, modePage, modesPage, modeValue } from "./tempera-modes.js?v=0.10.0";
+import { copyDayFold, copySheet, overviewPage, scheduleAction, todayIndex } from "./tempera-schedule.js?v=0.10.0";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
@@ -56,22 +58,31 @@ const ADVANCED = [
     ["unoccupied_mode", "When nobody is home", "select", "types"],
   ]],
 ];
-const VALVE_MODES = [...MODES, "trickle", "setpoint"];
+const INSIGHTS = [["oil", "Boiler & oil"], ["learning", "Learning"], ["log", "Log"]];
+// addresses used before 0.10.0
+const MOVED = { groups: "setup/rooms", settings: "setup", access: "setup/access", learning: "insights/learning", log: "insights/log", stats: "insights/oil" };
 
 export class TemperaAdminPanel extends Base {
   constructor() {
     super();
-    this.page = "schedule";
+    this.who = "house";
+    this.scope = null;
+    this.dayTab = 0;
+    this.sel = 0;
+    this.path = "schedule";
+    this._apply("schedule");
+    this.helpOpen = false;
+    this.viewDay = todayIndex();
+    this.copy = null;
+    this.copyDays = new Set();
+    this.bulk = "all";
+    this.live = null;
     this.cfg = null;
     this.orig = "";
     this.entities = [];
     this.adminUsers = [];
     this.users = null;
     this.perms = null;
-    this.who = "house";
-    this.scope = null;
-    this.dayTab = 0;
-    this.sel = 0;
     this.zoom = 0;
     this.open = new Set();
     this.extraDate = "";
@@ -87,11 +98,42 @@ export class TemperaAdminPanel extends Base {
     else this._menu();
   }
   set route(r) {
-    const page = (r?.path || "").split("/")[1];
-    if (["schedule", "modes", "groups", "learning", "settings", "log", "stats", "access"].includes(page) && page !== this.page) {
-      this.page = page;
-      if (this.cfg) this._enter(page);
-    }
+    const path = (r?.path || "").replace(/^\/+|\/+$/g, "") || "schedule";
+    if (path === this.path) return;
+    this.path = path;
+    this._apply(path);
+    if (this.cfg) this._enter();
+  }
+
+  /** Set what is shown from an address such as "setup/rooms" or "room/lounge/times". */
+  _apply(path) {
+    const [page, a, b] = (MOVED[path] || path).split("/");
+    this.page = ["schedule", "modes", "insights", "setup", "room"].includes(page) ? page : "schedule";
+    this.sub = a || null;
+    this.arg = b || null;
+    this.copy = null;
+    this.helpOpen = false;
+    this.copyDays?.clear();
+    const scope = this.page === "schedule" && a ? decodeURIComponent(a) : this.page === "room" ? `r:${a}` : null;
+    if (scope) { this.scope = scope; this.dayTab = 0; this.sel = 0; }
+    if (this.page === "room") this.who = `r:${a}`;
+    if (this.page === "setup") this.who = a === "group" ? `g:${b}` : "house";
+  }
+
+  /** Move within the admin panel. */
+  to(path) {
+    this.path = path;
+    this._apply(path);
+    this._go(`/tempera-admin/${path}`);
+    window.scrollTo(0, 0);
+    return this._enter();
+  }
+
+  /** Leave for the Home panel, which loses anything not saved. */
+  _leave(path) {
+    if (this.dirty && !confirm("You have changes that are not saved. Leave without saving?")) return;
+    if (this.cfg) this.orig = JSON.stringify(normalise(this.cfg));
+    this._go(path);
   }
   connectedCallback() { window.addEventListener("beforeunload", this._unload); }
   disconnectedCallback() { window.removeEventListener("beforeunload", this._unload); this._hass = null; }
@@ -111,7 +153,7 @@ export class TemperaAdminPanel extends Base {
       }, true);
     }
     await this._loadConfig();
-    if (this.cfg) await this._enter(this.page);
+    if (this.cfg) await this._enter();
   }
   async _ws(msg) { return this._hass.callWS(msg); }
 
@@ -132,7 +174,6 @@ export class TemperaAdminPanel extends Base {
       this.entities = r.entities.map((e) => (typeof e === "string" ? { id: e, name: "" } : e));
       this.adminUsers = r.admin_users;
       this.denied = false;
-      if (this.who !== "house" && this.who !== "hub" && !this._scopeFrom(this.who)) this.who = "house";
     } catch (e) {
       if ((e.code || "") === "unauthorized" || /admin access/i.test(e.message || "")) this.denied = true;
       else this.msg = { kind: "err", text: e.message || String(e) };
@@ -140,13 +181,22 @@ export class TemperaAdminPanel extends Base {
     this._render();
   }
 
-  async _enter(page) {
+  /** Fetch what the page on screen needs, then draw it. */
+  async _enter() {
     this.msg = null;
-    if (page === "log") await this._loadLog();
-    if (page === "stats") await this._loadStats();
-    if (page === "learning") await this._loadLearning();
-    if (page === "settings" || page === "access" || page === "modes") await this._loadUsers();
+    const { page, sub, arg } = this;
+    const tab = page === "insights" ? sub || "oil" : page === "room" ? arg || "times" : null;
+    if (tab === "log") await this._loadLog();
+    if (tab === "oil") await Promise.all([this._loadStats(), this._loadLearning()]);
+    if (tab === "learning") await this._loadLearning();
+    if (page === "setup" || page === "modes" || tab === "settings") await this._loadUsers();
+    if (page === "modes") await this._loadLive();
     this._render();
+  }
+
+  async _loadLive() {
+    try { this.live = await this._ws({ type: "tempera/state" }); }
+    catch (e) { this.live = null; }
   }
 
   get dirty() { return !!this.cfg && JSON.stringify(normalise(this.cfg)) !== this.orig; }
@@ -180,6 +230,7 @@ export class TemperaAdminPanel extends Base {
     if (el.dataset?.search) return e.type === "input" ? this._search(el) : undefined;
     if (e.type !== "change") return undefined;
     const d = el.dataset || {};
+    if (d.pick === "roompick") return this.to(`room/${el.value}/${this.arg || "times"}`);
     const value = el.type === "checkbox" ? el.checked
       : d.type === "number" ? (el.value === "" ? null : Number(el.value))
       : d.type === "list" ? parseList(el.value) : el.value;
@@ -200,8 +251,7 @@ export class TemperaAdminPanel extends Base {
   _pickValue(what, value, el) {
     if (what === "mode") return modeValue(this, el.dataset, value);
     const room = this.cfg.rooms.find((r) => `r:${r.id}` === this.who);
-    if (what === "who") this.who = value;
-    else if (what === "scope") { this.scope = value; this.dayTab = 0; this.sel = 0; }
+    if (what === "bulk") this.bulk = value;
     else if (what === "group") value ? this._join(room, value) : leaveGroup(this.cfg, this.builtin, this.shared, room);
     else if (what === "use") {
       if (value === "repeat") {
@@ -313,17 +363,23 @@ export class TemperaAdminPanel extends Base {
     if (!b || b.disabled) return undefined;
     const d = b.dataset;
     const room = this.cfg?.rooms?.find((r) => `r:${r.id}` === this.who);
+    if (HOUSE_ACTIONS.includes(d.action)) {
+      const message = houseMessage(b, this.shadowRoot);
+      if (!message) return undefined;
+      try { this.live = await this._ws(message); this.msg = null; }
+      catch (err) { this.msg = { kind: "err", text: err.message || String(err) }; }
+      return this._render();
+    }
     switch (d.action) {
-      case "nav":
-        if (d.tab === "rooms") {
-          if (this.dirty && !confirm("You have changes that are not saved. Leave without saving?")) return undefined;
-          this.orig = JSON.stringify(normalise(this.cfg));
-          return this._go("/tempera");
-        }
-        this.page = d.tab;
-        this._go(`/tempera-admin/${d.tab}`);
-        return this._enter(d.tab);
-      case "page": this.page = d.page; this._go(`/tempera-admin/${d.page}`); return this._enter(d.page);
+      case "nav": return d.tab === "home" ? this._leave("/tempera") : this.to(d.tab);
+      case "help": this.helpOpen = !this.helpOpen; break;
+      case "home": return this._leave("/tempera");
+      case "roomtab": return d.sub === "now" ? this._leave(`/tempera/room/${this.sub}`) : this.to(`room/${this.sub}/${d.sub}`);
+      case "sub": return this.to(`insights/${d.sub}`);
+      case "to": return this.to(d.path);
+      case "openmode": return this.to(`modes/${d.id}`);
+      case "viewday": case "copyclose": case "copypick": case "copyall": case "copyfloor": case "copynone": case "copygo": case "daypick": case "daycopy": scheduleAction(this, d); break;
+      case "copyopen": scheduleAction(this, d); this._render(); window.scrollTo(0, 0); return undefined;
       case "save": return this._save(false);
       case "revert": this.busy = false; await this._loadConfig(); this.msg = { kind: "ok", text: "Changes undone." }; break;
       // schedule
@@ -352,8 +408,11 @@ export class TemperaAdminPanel extends Base {
         for (const r of this.cfg.rooms) if (r.group === scope.group.id) for (const k of this.shared.times) delete r[k];
         break;
       }
-      case "edittimes": this.scope = d.scope; this.dayTab = 0; this.sel = 0; this.page = "schedule"; this._go("/tempera-admin/schedule"); break;
-      case "settingsfor": this.who = d.scope; this.page = "settings"; this._go("/tempera-admin/settings"); return this._enter("settings");
+      case "edittimes": return this.to(`schedule/${d.scope}`);
+      case "settingsfor": {
+        const [kind, id] = d.scope.split(/:(.*)/);
+        return this.to(kind === "g" ? `setup/group/${id}` : kind === "r" ? `room/${id}/settings` : "setup/temps");
+      }
       // types
       case "newtypehouse": this._newType(); break;
       case "typestep": {
@@ -396,8 +455,6 @@ export class TemperaAdminPanel extends Base {
         if (!confirm(`Delete the ${group.name} group? Its rooms keep the settings they have now.`)) return undefined;
         for (const r of this.cfg.rooms) if (r.group === group.id) leaveGroup(this.cfg, this.builtin, this.shared, r);
         this.cfg.groups = this.cfg.groups.filter((g) => g !== group);
-        if (this.scope === `g:${group.id}`) this.scope = null;
-        if (this.who === `g:${group.id}`) this.who = "house";
         break;
       }
       case "member": {
@@ -465,15 +522,13 @@ export class TemperaAdminPanel extends Base {
         const id = slugify(name);
         if (this.cfg.rooms.some((r) => r.id === id)) { this.msg = { kind: "err", text: "A room with that name exists." }; break; }
         this.cfg.rooms.push({ id, name, area_id: null, mode: "observe", trvs: [], temp_source: { kind: "needs_sensor", entities: [] }, windows: [] });
-        this.who = `r:${id}`;
         this.open.add("devices");
-        break;
+        return this.to(`room/${id}/settings`);
       }
       case "delroom":
         if (!confirm(`Delete ${room.name}? This happens when you press Save.`)) return undefined;
         this.cfg.rooms = this.cfg.rooms.filter((r) => r !== room);
-        this.who = "house";
-        break;
+        return this.to("setup/rooms");
       case "addtrv": (room.trvs ||= []).push({ climate: "", opening_number: "", closing_number: "" }); break;
       case "deltrv": room.trvs.splice(Number(d.idx), 1); break;
       case "pickentity": {
@@ -597,7 +652,7 @@ export class TemperaAdminPanel extends Base {
 
   /** Everything the schedule page is showing. */
   _times() {
-    const scope = this._scopeFrom(this.scope) || this._scopeFrom(this._scopes()[0][0]);
+    const scope = this._scopeFrom(this.scope) || this._scopeFrom("house");
     this.scope = scope.key;
     const values = this._values(scope);
     const ranges = values.ranges || {};
@@ -607,15 +662,6 @@ export class TemperaAdminPanel extends Base {
     if (follows === "own") tabs.push(["Bank hol", ["bank_holiday"]]);
     if (this.dayTab >= tabs.length) this.dayTab = 0;
     return { scope, values, ranges, mode, tabs, days: tabs[this.dayTab][1] };
-  }
-
-  _scopes() {
-    const groups = this.cfg.groups.filter((g) => g.share.includes("times")).map((g) => [`g:${g.id}`, `Group: ${g.name}`]);
-    const rooms = this.cfg.rooms.map((r) => {
-      const g = groupOf(this.cfg, r);
-      return [`r:${r.id}`, g?.share.includes("times") ? `${r.name} only` : r.name];
-    });
-    return [...groups, ...rooms, ["house", "House defaults"]];
   }
 
   _list() {
@@ -709,7 +755,7 @@ export class TemperaAdminPanel extends Base {
 
   _dragStart(e) {
     const part = e.target.closest?.("[data-drag]");
-    if (!part || this.page !== "schedule" || e.button > 0) return;
+    if (!part || e.button > 0) return;
     e.preventDefault();
     const t = this._times();
     const list = this._list();
@@ -828,9 +874,8 @@ export class TemperaAdminPanel extends Base {
     const house = FOLLOW_OPTIONS.find(([v]) => v === this.cfg.params.bank_holiday_follows)?.[1] || "";
     const option = (v, label, current) => `<option value="${esc(v)}" ${String(v) === String(current) ? "selected" : ""}>${esc(label)}</option>`;
     return `
-      <label class="f"><span>Editing</span><select data-pick="scope">${this._scopes().map(([v, l]) => option(v, l, scope.key)).join("")}</select></label>
       ${note}
-      <div><span class="muted">How different are your days?</span>
+      <div><span class="muted">How different are your days?</span> ${tip("daymode", "Choose how many different days you need. Days that share a choice share the same times.")}
         <div class="two">${Object.entries(DAY_MODES).map(([k, m]) => `<button class="chip ${k === mode ? "on" : ""}" data-action="daymode" data-mode="${k}">${m.label}</button>`).join("")}</div></div>
       <div class="card">
         <div class="wrap" style="gap:4px">${t.tabs.map(([label], i) => `<button class="chip ${i === this.dayTab ? "on" : ""}" style="flex:1;border-radius:8px;padding:0 6px" data-action="daytab" data-idx="${i}">${esc(label)}</button>`).join("")}</div>
@@ -842,13 +887,15 @@ export class TemperaAdminPanel extends Base {
         ${editor}
         <div class="two"><button class="btn secondary" data-action="addtime">Add a time</button><button class="btn secondary" data-action="removetime" ${cur ? "" : "disabled"}>Remove this one</button></div>
       </div>
+      ${copyDayFold(this, t)}
+      <button class="btn secondary" data-action="copyopen" data-scope="${esc(scope.key)}">Copy this week to rooms…</button>
       <div class="card">
-        <label class="f"><span>Rest of the day</span><select data-pick="base">
+        <div class="f"><span>Rest of the day ${tip("base", "The temperature used whenever no block covers the time.")}</span><select data-pick="base" aria-label="Rest of the day">
           ${types.map((v) => option(v, `${v} ${typeTemp(this.cfg, values, v)}°`, base)).join("")}
-          <option value="__temp" ${typeof base === "number" ? "selected" : ""}>Set temperature</option></select></label>
+          <option value="__temp" ${typeof base === "number" ? "selected" : ""}>Set temperature</option></select></div>
         ${typeof base === "number" ? `<label class="f"><span>Temperature (°C)</span><input type="number" step="0.5" data-pick="basetemp" value="${base}"></label>` : ""}
-        <label class="f"><span>Bank holidays follow</span><select data-pick="bank">
-          ${option("", `House setting (${house})`, bank)}${FOLLOW_OPTIONS.map(([v, l]) => option(v, l, bank)).join("")}</select></label>
+        <div class="f"><span>Bank holidays follow ${tip("bank", "Which day's times are used on a bank holiday. Needs a workday sensor under Setup.")}</span><select data-pick="bank" aria-label="Bank holidays follow">
+          ${option("", `House setting (${house})`, bank)}${FOLLOW_OPTIONS.map(([v, l]) => option(v, l, bank)).join("")}</select></div>
         <button class="link" data-action="settingsfor" data-scope="house">Change what each type means ›</button>
       </div>`;
   }
@@ -868,7 +915,7 @@ export class TemperaAdminPanel extends Base {
         <button class="link" data-action="settingsfor" data-scope="g:${esc(g.id)}">Other settings ›</button>
         <button class="link" data-action="delgroup" data-group="${esc(g.id)}">Delete</button></div>
     </div>`).join("");
-    return `${this._layoutCard()}<h2>Groups</h2><span class="muted">Set something once for several rooms. A room is in one group, and can still have its own setting.</span>
+    return `${this._layoutCard()}<h2 style="margin:6px 0 0;font-size:18px">Groups ${tip("groups", "Set something once for several rooms. A room is in one group, and can still have its own setting.")}</h2>
       ${cards}<button class="btn secondary" data-action="addgroup">+ New group</button>`;
   }
 
@@ -905,12 +952,52 @@ export class TemperaAdminPanel extends Base {
     return kind === "group" ? room?.group === key : (this.learningFloors?.[key] || []).includes(id);
   }
 
-  _learningPage() {
+  _learnButton(action, scope, label, cls = "btn secondary small") {
+    return `<button class="${cls}" data-action="learn" data-do="${action}" data-scope="${esc(scope)}">${label}</button>`;
+  }
+
+  _learnState(r) {
+    return `${r.warm_ups} of ${r.needed} warm-ups${r.warm_ups >= r.needed ? ` · ${r.confidence} confidence` : ""}${r.on_time[1] ? ` · on time ${r.on_time[0]}/${r.on_time[1]}` : ""}`;
+  }
+
+  /** Everything learned about one room, for the room's Learning tab. */
+  _roomLearning(id) {
+    const r = this.learning?.rooms.find((x) => x.id === id);
+    if (!r) return `<p class="muted">${this.learning ? "Nothing learned for this room yet. Save it first if it is new." : "Loading…"}</p>`;
+    const button = (action, label, cls) => this._learnButton(action, `room:${r.id}`, label, cls);
+    const changes = Object.entries(r.proposed).map(([k, v]) => `<div class="between"><span>${LEARNED[k]}</span><span>${r.current[k] ?? "–"} → <b>${v}</b></span></div>`).join("");
+    const how = r.mode === "off" ? "off" : r.mode;
+    return `<div class="card">
+        <span>${esc(this._learnState(r))}</span>
+        ${r.rates.length ? `<span class="muted">Minutes per degree when outside is ${r.rates.map(([o, m]) => `${o}°: ${m}`).join(", ")}</span>` : ""}
+        ${changes || `<span class="muted">${r.warm_ups < r.needed ? "Still gathering." : "Settings match what was learned."}</span>`}
+        <div class="wrap">${changes ? button("apply", "Apply", "btn small") : ""}${r.can_undo ? button("undo", "Undo") : ""}</div></div>
+      <div class="card"><h2>Learning is ${how === "auto" ? "Auto" : how === "off" ? "Off" : "Suggest"} ${tip("learnmode", "Suggest: you press Apply. Auto: small steps are applied for you. Off: nothing is learned.")}</h2>
+        <div class="wrap">${[["suggest", "Suggest"], ["auto", "Auto"], ["off", "Off"]].map(([v, l]) => this._learnButton(v, `room:${r.id}`, l, `btn small ${how === v ? "" : "secondary"}`)).join("")}</div>
+        <div class="wrap">${button("history", "Learn from history")}${button("relearn", "Relearn")}</div></div>`;
+  }
+
+  /** One line per room, plus actions on several rooms at once. */
+  _learningList() {
     const l = this.learning;
     if (!l) return `<p class="muted">Loading…</p>`;
     this.learningFloors = Object.fromEntries(l.zones.filter((z) => z.kind === "floor").map((z) => [z.id, z.rooms || []]));
-    const button = (action, scope, label, cls = "btn secondary") => `<button class="${cls}" data-action="learn" data-do="${action}" data-scope="${esc(scope)}">${label}</button>`;
-    const bulk = (scope, label) => `<div class="setting"><b>${esc(label)}</b><div class="wrap">${button("apply", scope, "Apply")}${button("relearn", scope, "Relearn")}${button("history", scope, "Learn from history")}${button("suggest", scope, "Suggest")}${button("auto", scope, "Auto")}</div></div>`;
+    const rows = l.rooms.map((r) => {
+      const ready = Object.keys(r.proposed).length;
+      const mode = r.mode === "off" ? "Off · " : r.mode === "auto" ? "Auto · " : "";
+      return menuRow(r.name, `${mode}${ready ? "Ready to apply · " : ""}${this._learnState(r)}`, `data-action="to" data-path="room/${esc(r.id)}/learning"`);
+    }).join("");
+    const scopes = [["all", "Whole house"], ...l.zones.map((z) => [`${z.kind}:${z.id}`, `${z.name} ${z.kind}`])];
+    if (!scopes.some(([v]) => v === this.bulk)) this.bulk = "all";
+    const button = (action, label) => this._learnButton(action, this.bulk, label);
+    return `${rows}<div class="card"><h2>Several rooms at once</h2>
+      <select data-pick="bulk" aria-label="Which rooms">${scopes.map(([v, t]) => `<option value="${esc(v)}" ${v === this.bulk ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+      <div class="wrap">${button("apply", "Apply")}${button("suggest", "Suggest")}${button("auto", "Auto")}${button("history", "Learn from history")}${button("relearn", "Relearn")}</div></div>`;
+  }
+
+  _savingsCards() {
+    const l = this.learning;
+    if (!l) return "";
     const s = l.savings;
     const oil = (min, litres) => `${min} min${litres == null ? "" : ` · about ${litres} L`}`;
     const savings = `<div class="card"><h2>Oil, last 7 days</h2>${s.days ? `
@@ -920,17 +1007,7 @@ export class TemperaAdminPanel extends Base {
       <span class="muted">${s.days} day${s.days === 1 ? "" : "s"} counted.${l.observe ? " A rough guide only: in Observe, rooms are warmed by your current system, not by Tempera's choices." : ""}</span>`
       : `<span class="muted">No full day of boiler data yet.</span>`}</div>`;
     const notes = l.suggestions.length ? `<div class="card"><h2>Suggestions</h2>${l.suggestions.map((n) => `<div class="setting">${esc(n)}</div>`).join("")}</div>` : "";
-    const rooms = l.rooms.map((r) => {
-      const changes = Object.entries(r.proposed).map(([k, v]) => `<div class="between"><span>${LEARNED[k]}</span><span>${r.current[k] ?? "–"} → <b>${v}</b></span></div>`).join("");
-      return `<div class="card"><div class="between"><h2 style="flex:1">${esc(r.name)}</h2><span class="muted">${r.mode === "off" ? "Off" : r.mode === "auto" ? "Auto" : "Suggest"}</span></div>
-        <span class="muted">${r.warm_ups} warm-up${r.warm_ups === 1 ? "" : "s"} learned (${r.needed} needed)${r.warm_ups >= r.needed ? ` · ${r.confidence} confidence` : ""}${r.on_time[1] ? ` · warm on time ${r.on_time[0]} of ${r.on_time[1]}` : ""}</span>
-        ${r.rates.length ? `<span class="muted">Minutes per degree when outside is ${r.rates.map(([o, m]) => `${o}°: ${m}`).join(", ")}</span>` : ""}
-        ${changes || `<span class="muted">${r.warm_ups < r.needed ? "Still gathering." : "Settings match what was learned."}</span>`}
-        <div class="wrap">${changes ? button("apply", `room:${r.id}`, "Apply", "btn") : ""}${r.can_undo ? button("undo", `room:${r.id}`, "Undo") : ""}${button("relearn", `room:${r.id}`, "Relearn")}${button("history", `room:${r.id}`, "Learn from history")}
-        ${r.mode === "auto" ? button("suggest", `room:${r.id}`, "Stop Auto") : button("auto", `room:${r.id}`, "Auto")}${r.mode === "off" ? button("suggest", `room:${r.id}`, "Turn on") : button("off", `room:${r.id}`, "Turn off")}</div></div>`;
-    }).join("");
-    const all = `<div class="card"><h2>Several rooms</h2>${bulk("all", "Whole house")}${l.zones.map((z) => bulk(`${z.kind}:${z.id}`, `${z.name} ${z.kind}`)).join("")}</div>`;
-    return `<span class="muted">Tempera watches how your rooms really heat and cool. It never turns the heating on to learn.</span>${savings}${notes}${rooms}${all}`;
+    return savings + notes;
   }
 
   // ---------------------------------------------------------------- settings
@@ -948,7 +1025,7 @@ export class TemperaAdminPanel extends Base {
         <b style="min-width:44px;text-align:center">${temps[m]?.home}°</b>
         <button class="round" data-action="typestep" data-name="${esc(m)}" data-by="0.5" aria-label="Higher ${esc(m)}">+</button></div></div>`).join("");
     const away = `<table><tr><th></th><th>Away °C</th><th>Holiday °C</th></tr>${modeNames(this.cfg).map((m) => `<tr><td>${esc(m)}</td>${["away", "holiday"].map((c) => `<td><input type="number" step="0.5" data-type="number" data-path="params.house_temps.${esc(m)}.${c}" value="${temps[m]?.[c] ?? ""}"></td>`).join("")}</tr>`).join("")}</table>`;
-    return `<div class="card"><h2>Temperature types</h2><span class="muted">Shared by every room. These are the temperatures when someone is home.</span>
+    return `<div class="card"><h2>Temperature types ${tip("types", "Times and modes use these names, so changing a number here changes them everywhere.")}</h2><span class="muted">Shared by every room. These are the temperatures when someone is home.</span>
       ${rows}<button class="btn secondary" data-action="newtypehouse">+ New type</button></div>
       ${this._details("away", "When away or on holiday", away)}`;
   }
@@ -1040,7 +1117,7 @@ export class TemperaAdminPanel extends Base {
     const can = everyoneCan(this.perms, room.id);
     return `<div class="card"><h2>Who can change this room</h2><span class="muted">For people who are not administrators. Saved straight away.</span>
       ${PERMS.map(([k, label]) => `<button class="btn ${can.has(k) ? "" : "secondary"} between" data-action="perm" data-perm="${k}" aria-pressed="${can.has(k)}"><span>${label}</span><small>${can.has(k) ? "Allowed" : "Not allowed"}</small></button>`).join("")}
-      <button class="link" data-action="page" data-page="access">Particular people or groups ›</button></div>`;
+      <button class="link" data-action="to" data-path="setup/access">Particular people or groups ›</button></div>`;
   }
 
   _devices(room) {
@@ -1066,33 +1143,72 @@ export class TemperaAdminPanel extends Base {
     return this._details("devices", `Devices · ${n} valve${n === 1 ? "" : "s"}`, body);
   }
 
-  _settingsPage() {
-    const scope = this.who === "hub" ? { kind: "hub", key: "hub" } : this._scopeFrom(this.who) || this._scopeFrom("house");
-    this.who = scope.key;
-    const option = (v, label) => `<option value="${esc(v)}" ${v === scope.key ? "selected" : ""}>${esc(label)}</option>`;
-    const select = `<label class="f"><span>Settings for</span><select data-pick="who">
-      ${this.cfg.rooms.map((r) => option(`r:${r.id}`, r.name)).join("")}
-      ${this.cfg.groups.map((g) => option(`g:${g.id}`, `Group: ${g.name}`)).join("")}
-      ${option("house", "House defaults (all rooms)")}${option("hub", "Boiler and house sensors")}</select></label>`;
-    const footer = `<div class="wrap"><button class="btn secondary" data-action="discover">Find rooms</button><button class="btn secondary" data-action="addroom">Add a room</button></div>
-      <div class="wrap"><button class="link" data-action="page" data-page="log">Log</button><button class="link" data-action="page" data-page="stats">Stats</button><button class="link" data-action="page" data-page="access">Access</button></div>`;
-    if (scope.kind === "hub") return select + this._hubSettings() + footer;
+  /** A room's Settings tab. */
+  _roomSettings(scope) {
     const values = this._values(scope);
-    let main = "";
-    if (scope.kind === "room") {
-      const groups = `<label class="f"><span>Group</span><select data-pick="group"><option value="">No group</option>
-        ${this.cfg.groups.map((g) => `<option value="${esc(g.id)}" ${scope.room.group === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></label>`;
-      main = `<div class="card">${this._presenceField(scope, values)}${groups}
-          <button class="link" data-action="edittimes" data-scope="${esc(scope.key)}">Times ›</button></div>
-        ${this._usedCard(scope.room)}${this._whoCard(scope.room)}${this._devices(scope.room)}`;
-    } else if (scope.kind === "group") {
-      main = `${scope.group.share.includes("presence") ? `<div class="card">${this._presenceField(scope, values)}</div>` : ""}
-        ${scope.group.share.length === 1 && scope.group.share[0] === "times" ? `<div class="banner">This group only shares times. Turn on more under Groups.</div>` : ""}`;
-    } else {
-      main = `${this._typesCard()}<div class="card">${this._presenceField(scope, values)}
-          <button class="link" data-action="edittimes" data-scope="house">Default times ›</button></div>`;
+    const groups = `<label class="f"><span>Group</span><select data-pick="group"><option value="">No group</option>
+      ${this.cfg.groups.map((g) => `<option value="${esc(g.id)}" ${scope.room.group === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></label>`;
+    return `<div class="card">${this._presenceField(scope, values)}${groups}</div>
+      ${this._usedCard(scope.room)}${this._whoCard(scope.room)}${this._devices(scope.room)}
+      <b class="muted">Advanced · most people never need these</b>${this._advanced(scope, values)}`;
+  }
+
+  _groupSettings(scope) {
+    const values = this._values(scope);
+    const only = scope.group.share.length === 1 && scope.group.share[0] === "times";
+    return `<button class="link" data-action="to" data-path="setup/rooms">‹ Rooms, floors & groups</button><h2 style="margin:0">${esc(scope.name)}</h2>
+      ${scope.group.share.includes("presence") ? `<div class="card">${this._presenceField(scope, values)}</div>` : ""}
+      ${only ? `<div class="banner">This group only shares times. Turn on more under Rooms, floors & groups.</div>` : ""}
+      ${this._advanced(scope, values)}`;
+  }
+
+  _setupPage() {
+    const back = `<button class="link" data-action="to" data-path="setup">‹ Setup</button>`;
+    const house = this._scopeFrom("house");
+    if (this.sub === "group") {
+      const scope = this._scopeFrom(`g:${this.arg}`);
+      return scope ? this._groupSettings(scope) : `${back}<p class="muted">That group no longer exists.</p>`;
     }
-    return `${select}${main}<b class="muted">Advanced · most people never need these</b>${this._advanced(scope, values)}${footer}`;
+    const pages = {
+      temps: ["Temperatures & default times", "Comfort, eco and the other types", () => `${this._typesCard()}
+        <div class="card"><h2>House times</h2><span class="muted">Used by every room without its own.</span><button class="btn secondary" data-action="edittimes" data-scope="house">Edit house times ›</button></div>
+        <div class="card">${this._presenceField(house, this._values(house))}</div>`],
+      rooms: ["Rooms, floors & groups", "Add rooms, set their order and group them", () => `<div class="two"><button class="btn secondary" data-action="discover">Find rooms</button><button class="btn secondary" data-action="addroom">Add a room</button></div>
+        <h2 style="margin:6px 0 0;font-size:18px">Rooms</h2>
+        ${this.cfg.rooms.map((r) => menuRow(r.name, `${(r.trvs || []).length} valve${(r.trvs || []).length === 1 ? "" : "s"}${r.mode === "active" ? " · Live" : ""}`, `data-action="settingsfor" data-scope="r:${esc(r.id)}"`)).join("")}
+        ${this._groupsPage()}`],
+      boiler: ["Boiler & sensors", "Observe or Active, boiler switch, outside sensor", () => this._hubSettings("boiler")],
+      access: ["People & access", "Who can open and change things", () => this._accessPage()],
+      advanced: ["Advanced", "Warm-up, fault checks and valve behaviour", () => `${this._hubSettings("advanced")}<b class="muted">For every room without its own</b>${this._advanced(house, this._values(house))}`],
+    };
+    const page = pages[this.sub];
+    if (!page) return Object.entries(pages).map(([k, [label, note]]) => menuRow(label, note, `data-action="to" data-path="setup/${k}"`)).join("");
+    return `${back}<h2 style="margin:0">${esc(page[0])}</h2>${page[2]()}`;
+  }
+
+  _roomPage() {
+    const r = this.cfg.rooms.find((x) => x.id === this.sub);
+    if (!r) return `<button class="link" data-action="home">‹ Home</button><p class="muted">That room no longer exists.</p>`;
+    const tab = this.arg || "times";
+    const head = `<button class="link" data-action="home">‹ Home</button>
+      <select data-pick="roompick" aria-label="Room">${this.cfg.rooms.map((x) => `<option value="${esc(x.id)}" ${x.id === r.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
+      ${subTabs(ROOM_TABS, tab, "roomtab")}`;
+    if (tab === "learning") return head + this._roomLearning(r.id);
+    if (tab === "settings") return head + this._roomSettings(this._scopeFrom(`r:${r.id}`));
+    return head + copySheet(this) + this._schedulePage();
+  }
+
+  _scheduleTab() {
+    if (!this.sub) return copySheet(this) + overviewPage(this);
+    const scope = this._scopeFrom(this.scope) || this._scopeFrom("house");
+    const title = scope.kind === "house" ? "House times" : scope.name;
+    return `<button class="link" data-action="to" data-path="schedule">‹ All schedules</button><h2 style="margin:0">${esc(title)}</h2>${copySheet(this)}${this._schedulePage()}`;
+  }
+
+  _insightsPage() {
+    const tab = this.sub || "oil";
+    const body = tab === "learning" ? this._learningList() : tab === "log" ? this._logPage() : this._savingsCards() + this._statsPage();
+    return subTabs(INSIGHTS, tab) + body;
   }
 
   // ---- field builders
@@ -1135,16 +1251,16 @@ export class TemperaAdminPanel extends Base {
       || `<small>Nothing matches.</small>`;
   }
 
-  _hubSettings() {
+  _hubSettings(part) {
     const h = (k) => `hub.${k}`;
     const active = this.cfg.hub.mode === "active";
     const num = (label, path, step = 1, hint) => this._f(label, path, { type: "number", step, hint });
-    return `
+    const control = `
     <div class="card"><h2>Control</h2>
       <span>Tempera is in <b>${active ? "Active" : "Observe"}</b> mode. ${active ? "It may control the boiler and any room marked Live." : "It only watches and records what it would do."}</span>
       ${active ? `<button class="btn" data-action="goobserve">Switch to Observe</button>` : `<button class="btn danger" data-action="goactive">Switch to Active…</button>`}
-      <span class="muted">Takes effect when you press Save.</span></div>
-    ${this._details("reads", "Where Tempera reads from", `
+      <span class="muted">Takes effect when you press Save.</span></div>`;
+    const reads = `${this._details("reads", "Where Tempera reads from", `
       ${this._pick("Outside temperature sensor", h("outdoor_entity"), ["sensor", "input_number"], { deviceClass: "temperature" })}
       ${this._pick("Weather forecast", h("weather_entity"), ["weather"], { hint: "Optional: used to predict the graphs" })}
       ${this._pick("Workday sensor", h("workday_entity"), ["binary_sensor"], { hint: "Tells Tempera which weekdays are bank holidays" })}
@@ -1155,8 +1271,8 @@ export class TemperaAdminPanel extends Base {
       ${this._pick("Long absence", h("long_absence_entity"), ["binary_sensor", "input_boolean"], { hint: "Optional: on when nobody has been home for a long time" })}
       ${num("Burner litres per hour", h("oil_litres_per_hour"), 0.1, "For the oil estimate")}
       ${this._f("Ignore integrations", h("ignore_platforms"), { type: "list", hint: "Their entities are never offered as valves or thermometers" })}
-      ${num("Keep the log for (days)", h("event_retention_days"))}`)}
-    ${this._details("checks", "Fault checks and suggestions", `
+      ${num("Keep the log for (days)", h("event_retention_days"))}`)}`;
+    const checks = `${this._details("checks", "Fault checks and suggestions", `
       ${num("Valve not responding after (min)", "health.offline_minutes")}
       ${num("Count a valve as open from (%)", "health.open_pct")}
       ${num("Count a valve as shut up to (%)", "health.shut_pct")}
@@ -1176,8 +1292,8 @@ export class TemperaAdminPanel extends Base {
       ${this._f("Boiler cycling suggestions", "antibounce.mode", { type: "select", options: [["suggest", "On"], ["off", "Off"]] })}
       ${num("Look back over (hours)", "antibounce.window_hours", 0.5)}
       ${num("Suggest after this many short gaps", "antibounce.trigger_count")}
-      ${num("A gap is short under (min)", "antibounce.short_gap_min")}`)}
-    ${this._details("boiler", "Boiler", `
+      ${num("A gap is short under (min)", "antibounce.short_gap_min")}`)}`;
+    const boiler = `${this._details("boiler", "Boiler", `
       ${this._pick("Boiler switch", "boiler.switch_entity", ["switch", "input_boolean"], { hint: "Leave empty to run in shadow only" })}
       ${num("Rooms needed to fire", "boiler.activation_threshold")}
       ${num("Start delay (s)", "boiler.start_delay_s")}
@@ -1186,8 +1302,8 @@ export class TemperaAdminPanel extends Base {
       ${num("Keep-alive resend (s)", "boiler.keep_alive_s")}
       ${num("Heartbeat timeout (s)", "boiler.heartbeat_timeout_s")}
       ${num("Valve % open before a room can call", "boiler.min_valve_pct")}
-      ${num("Short run is under (min)", "boiler.short_run_min")}`)}
-    ${this._details("behaviour", "Heating behaviour (whole house)", `
+      ${num("Short run is under (min)", "boiler.short_run_min")}`)}`;
+    const rest = `${this._details("behaviour", "Heating behaviour (whole house)", `
       ${num("Evening coast: stop this many min before a drop", "params.coast_minutes")}
       ${num("…only when outside is at least (°C)", "params.coast_outdoor_temp", 0.5)}
       ${num("Keep-warm temperature (°C)", "params.trickle_target", 0.5)}
@@ -1208,14 +1324,15 @@ export class TemperaAdminPanel extends Base {
       ${num("Resend every (s)", "driver.resend_seconds")}
       ${num("Setpoint tolerance (°C)", "driver.setpoint_tolerance", 0.1)}
       ${this._f("Valve setpoint strategy", "driver.setpoint_strategy", { type: "select", options: ["room_setpoint", "max_when_demand"] })}`)}`;
+    return part === "boiler" ? control + reads + boiler : rest + checks;
   }
 
   // ---------------------------------------------------------------- log, stats, access
 
   _logPage() {
     const opts = `<option value="">All rooms</option>${this.cfg.rooms.map((r) => `<option value="${esc(r.id)}" ${r.id === this.logRoom ? "selected" : ""}>${esc(r.name)}</option>`).join("")}`;
-    const rows = (this.events || []).map((e) => `<div class="setting evmsg"><span class="muted">${esc(fmtDateTime(e.ts))} · ${esc(e.kind)}${e.room ? ` · ${esc(e.room)}` : ""}</span>
-      <span>${esc(e.message)}</span>${Object.keys(e.data || {}).length ? `<pre>${esc(JSON.stringify(e.data))}</pre>` : ""}</div>`).join("");
+    const rows = groupEvents(this.events).map((e, i) => `<div class="setting evmsg"><span class="muted">${esc(fmtDateTime(e.ts))}${e.room ? ` · ${esc(this.cfg.rooms.find((r) => r.id === e.room)?.name || e.room)}` : ""}${e.count > 1 ? ` · ${e.count} times` : ""}</span>
+      <span>${esc(e.message)}</span>${Object.keys(e.data || {}).length ? `<details class="tip" data-key="ev:${i}"><summary>Details</summary><pre>${esc(e.kind)} ${esc(JSON.stringify(e.data))}</pre></details>` : ""}</div>`).join("");
     return `<div class="wrap" style="flex-wrap:nowrap"><select data-pick="logroom" aria-label="Room">${opts}</select><button class="btn secondary" data-action="reloadlog">Refresh</button></div>
       <div class="card">${rows || `<span class="muted">No events yet.</span>`}</div>`;
   }
@@ -1230,7 +1347,7 @@ export class TemperaAdminPanel extends Base {
     const at = (id) => this.cfg.rooms.findIndex((r) => r.id === id); // same order as everywhere else
     const name = (id) => this.cfg.rooms.find((r) => r.id === id)?.name || id;
     return `<div class="card"><h2>Boiler, last ${days.length} days</h2>
-      <span class="muted">"Would" is Tempera's own logic. "Actual" is the real boiler switch. Oil is estimated from actual run time${lph ? "" : " (set litres per hour under Boiler and house sensors)"}.</span>
+      <span class="muted">"Would" is Tempera's own logic. "Actual" is the real boiler switch. Oil is estimated from actual run time${lph ? "" : " (set litres per hour under Setup, Boiler & sensors)"}.</span>
       <div class="scroll"><table><tr><th>Date</th><th class="num">Would: starts</th><th class="num">min</th><th class="num">Actual: starts</th><th class="num">min</th><th class="num">L</th></tr>${days.map(row).join("")}</table></div></div>
       <div class="card"><h2>Minutes each room asked for heat</h2><table>${Object.entries(roomMin).sort((a, b) => at(a[0]) - at(b[0])).map(([r, m]) => `<tr><td>${esc(name(r))}</td><td class="num">${Math.round(m)}</td></tr>`).join("") || `<tr><td class="muted">Nothing yet.</td></tr>`}</table></div>`;
   }
@@ -1258,6 +1375,14 @@ export class TemperaAdminPanel extends Base {
 
   // ---------------------------------------------------------------- render
 
+  _helpKey() {
+    if (this.page === "schedule") return this.sub ? "schedule" : "schedules";
+    if (this.page === "modes") return this.sub ? "mode" : "modes";
+    if (this.page === "insights") return this.sub || "oil";
+    if (this.page === "setup") return this.sub || "setup";
+    return this.arg === "learning" ? "learning" : this.arg === "settings" ? "room" : "schedule";
+  }
+
   _render() {
     if (!this._hass) return;
     // "__grant.N" selects belong to the permissions, not the heating settings
@@ -1266,19 +1391,20 @@ export class TemperaAdminPanel extends Base {
       delete this.cfg.__grant;
     }
     let body;
-    if (this.denied) body = `<div class="banner err">You do not have access to these settings. Ask a Home Assistant administrator to add you under Settings → Access.</div>`;
+    if (this.denied) body = `<div class="banner err">You do not have access to these settings. Ask a Home Assistant administrator to add you under Setup → People & access.</div>`;
     else if (!this.cfg) body = this.msg ? `<div class="banner err">${esc(this.msg.text)}</div>` : `<p class="muted">Loading…</p>`;
     else {
       const msg = this.msg ? `<div class="banner ${this.msg.kind === "ok" ? "ok" : this.msg.kind === "err" ? "err" : "warn"}">${esc(this.msg.text)}</div>` : "";
       const live = this.cfg.hub.mode === "active" ? `<div class="banner warn">Active: Tempera may control the boiler and rooms marked Live.</div>` : "";
-      const page = { schedule: () => this._schedulePage(), modes: () => modesPage(this), groups: () => this._groupsPage(), learning: () => this._learningPage(), settings: () => this._settingsPage(), log: () => this._logPage(), stats: () => this._statsPage(), access: () => this._accessPage() }[this.page]();
+      const page = { schedule: () => this._scheduleTab(), room: () => this._roomPage(), modes: () => (this.sub ? modePage(this, this.sub) : modesPage(this)), insights: () => this._insightsPage(), setup: () => this._setupPage() }[this.page]();
       const save = this.dirty || this.busy
         ? `<div class="savebar"><button class="btn secondary" data-action="revert">Undo changes</button><button class="btn" data-action="save" ${this.busy ? "disabled" : ""}>${this.busy ? "Working…" : "Save"}</button></div>` : "";
-      body = msg + live + helpBox(this.page, this.open.has(`help:${this.page}`)) + page + save;
+      body = msg + live + helpPanel(this._helpKey(), this.helpOpen) + page + save;
     }
-    const tab = ["log", "stats", "access"].includes(this.page) ? "settings" : this.page;
+    const tab = this.page === "room" ? "home" : this.page;
     const y = window.scrollY;
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style>${this._header("Tempera")}${this.denied ? "" : this._nav(tab)}<main>${body}</main>`;
+    const html = `<style>${STYLE}</style>${this._header("Tempera", this.helpOpen)}${this.denied ? "" : this._nav(tab)}<main>${body}</main>`;
+    keepState(this.shadowRoot, () => { this.shadowRoot.innerHTML = html; });
     if (window.scrollY !== y) window.scrollTo(0, y);
     this._menu();
   }

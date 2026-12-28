@@ -1,7 +1,7 @@
 /* What both panels share: the shadow root, the header, the tabs and moving between pages. */
-import { esc } from "./tempera-lib.js?v=0.9.2";
+import { esc } from "./tempera-lib.js?v=0.10.0";
 
-export const TABS = [["rooms", "Rooms"], ["schedule", "Schedule"], ["modes", "Modes"], ["groups", "Floors & groups"], ["learning", "Learning"], ["settings", "Settings"]];
+export const TABS = [["home", "Home"], ["schedule", "Schedule"], ["modes", "Modes"], ["insights", "Insights"], ["setup", "Setup"]];
 
 export class Base extends HTMLElement {
   constructor() {
@@ -16,8 +16,8 @@ export class Base extends HTMLElement {
     const mb = this.shadowRoot.querySelector("ha-menu-button");
     if (mb) { mb.hass = this._hass; mb.narrow = this._narrow; }
   }
-  _header(title, extra = "") {
-    return `<header><ha-menu-button></ha-menu-button><h1>${esc(title)}</h1>${extra}</header>`;
+  _header(title, help = false) {
+    return `<header><ha-menu-button></ha-menu-button><h1>${esc(title)}</h1><button class="helpbtn ${help ? "on" : ""}" data-action="help" aria-label="Help for this page" aria-pressed="${help}" title="Help for this page">?</button></header>`;
   }
   _nav(active) {
     return `<nav>${TABS.map(([k, l]) => `<button data-action="nav" data-tab="${k}" class="${k === active ? "active" : ""}">${l}</button>`).join("")}</nav>`;

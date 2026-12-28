@@ -3,6 +3,21 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.10.0 - 28 December 2026
+
+A tidier panel.
+
+- Five tabs: Home, Schedule, Modes, Insights and Setup.
+- Tap a room for its own page: Now, Times, Learning and Settings.
+- Schedule shows every schedule in one place, with a bar for each day. Copy a week to other rooms, groups,
+  floors or the whole house, or copy one day to other days.
+- Each mode has its own page.
+- Insights holds boiler and oil figures, learning and the log. Repeated log lines are grouped and the raw
+  details are tucked away.
+- Setup is a short menu: temperatures, rooms and groups, boiler and sensors, people and access, advanced.
+- A ? button in the title bar explains the page you are on, and small ⓘ tips explain individual choices.
+- Your settings and schedules are unchanged.
+
 ## 0.9.2 - 28 December 2026
 
 Ready for Home Assistant in 2027.
