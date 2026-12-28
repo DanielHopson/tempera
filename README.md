@@ -19,3 +19,8 @@ Updates then appear under Settings, Updates. Restart after installing one.
 The Tempera panel has the rooms with today's graph, a drag-to-set schedule, room groups and settings. Scripts and AI assistants can use the admin-only actions
 `tempera.discover`, `tempera.get_config`, `tempera.update_config` and `tempera.import_config`.
 See [docs/api.md](docs/api.md).
+
+## Dashboard cards
+
+Add them from the dashboard's card picker: Tempera house, controls and overview for the whole house, and room,
+tiles, graph, schedule and boiler for a single room or job.

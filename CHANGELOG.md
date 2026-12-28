@@ -3,6 +3,20 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.6.0 - 28 December 2026
+
+Five new dashboard cards:
+
+- **Tempera room**: one room with a dial, - and +, temperature types, Advance and Boost, and today's graph if
+  you want it. Made for a display in that room.
+- **Tempera tiles**: a small tile per room, in one to four columns, with - and + if you want them.
+- **Tempera graph**: one room's temperature, target and heating, past and predicted.
+- **Tempera schedule**: one room's next seven days. Tap a day and drag its times, then save.
+- **Tempera boiler**: whether it is firing, today's on times and figures, and past days for Tempera admins.
+
+Each card has its own settings for which rooms and parts to show. All cards, including the three you had,
+except the schedule, have a "Large" size for displays read from across a room.
+
 ## 0.5.1 - 28 December 2026
 
 - A boiler run that is under way when Home Assistant restarts now keeps its start time, so the day's actual
