@@ -99,6 +99,8 @@ class TemperaCoordinator:
         self._trv_state: dict[tuple[str, str], TrvDriverState] = {}
         self._would_signature: dict[str, str] = {}
         self._actual = ActualBoilerTracker(short_run_min=self.config.boiler.short_run_min)
+        self._actual_saved = runtime.get("actual", {})  # restored on the first refresh, when the time is known
+        self.rollups.heated_to.update(runtime.get("heated_to", {}))
         self._listeners: list[Callable[[], None]] = []
         self._unsub: list[Callable[[], None]] = []
         self._last_save = None
@@ -306,7 +308,7 @@ class TemperaCoordinator:
             actual = self._actual_valve(b)
             actual_valves[rid] = actual
             cur_temp = rooms[rid][1].current_temp
-            self.rollups.record_room_sample(now, rid, cur_temp, d.setpoint)
+            self.rollups.record_room_sample(now, rid, cur_temp, d.setpoint, d.demand)
             if self.guard.allowed(rid):
                 # Only a room Tempera really drives can be judged: in Observe the house follows something else.
                 res_w = check_room(self.watchdog_cfg, self.watch.get(rid, RoomWatch()), now, rid, rcfg.name,
@@ -348,6 +350,9 @@ class TemperaCoordinator:
         real_is_on = real_on is not None and real_on.state == "on"
         self.actual_boiler_on = real_is_on if real_on is not None and real_on.state not in UNAVAILABLE else None
         if self.actual_boiler_on is not None:
+            if self._actual_saved:
+                self._actual.restore(self._actual_saved, now)
+                self._actual_saved = {}
             new_events.extend(self._actual.observe(now, self.actual_boiler_on))
 
         res = tick(cfg.boiler, self.boiler_state, now, sources, actual_on=self.actual_boiler_on if hub_active else None)
@@ -657,6 +662,8 @@ class TemperaCoordinator:
             "health": self.health.to_dict(),
             "offsets": self.offsets.data,
             "boiler_stall": self._boiler_stall,
+            "actual": self._actual.to_dict(now),
+            "heated_to": self.rollups.heated_to,
         }
         await self.storage.async_save_config()
         await self.storage.async_save_events()

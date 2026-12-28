@@ -1,14 +1,14 @@
 /* Schedule, Groups and Settings, plus the log, stats and access pages.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.5.0";
+import { Base } from "./tempera-base.js?v=0.5.1";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
   matchEntities, modeNames, moveRange, nearestType, newModeError, niceDay, normalise, ownValues, parseList,
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
-} from "./tempera-lib.js?v=0.5.0";
+} from "./tempera-lib.js?v=0.5.1";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];

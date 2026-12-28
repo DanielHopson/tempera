@@ -80,6 +80,7 @@ def estimate_litres(run_minutes: float, litres_per_hour: float) -> float:
 class Rollups:
     def __init__(self, days: dict[date, DayRollup] | None = None) -> None:
         self.days: dict[date, DayRollup] = days or {}
+        self.heated_to: dict[str, float] = {}  # setpoint each room was last heated towards
 
     def _day(self, d: date) -> DayRollup:
         return self.days.setdefault(d, DayRollup())
@@ -118,9 +119,18 @@ class Rollups:
         elif event.kind is EventKind.EARLY_STOP and event.room:
             day.early_stops[event.room] = day.early_stops.get(event.room, 0) + 1
 
-    def record_room_sample(self, now: datetime, room: str, temp: float | None, setpoint: float) -> None:
-        """Track the worst overshoot of the day for a room (degrees above its setpoint)."""
-        if temp is None:
+    def record_room_sample(
+        self, now: datetime, room: str, temp: float | None, setpoint: float, heating: bool,
+    ) -> None:
+        """Track the worst overshoot of the day for a room (degrees above the setpoint it was heated to).
+
+        A warm room whose setpoint drops (to eco, say) is cooling, not overshooting, so it stops counting
+        until the room is heated again."""
+        if heating:
+            self.heated_to[room] = setpoint
+        elif setpoint < self.heated_to.get(room, setpoint):
+            del self.heated_to[room]
+        if temp is None or room not in self.heated_to:
             return
         day = self._day(now.date())
         over = temp - setpoint

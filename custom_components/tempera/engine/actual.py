@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .models import Event, EventKind
+
+# Longest break (a restart) after which a run that was on can still be taken as one run.
+MAX_GAP = timedelta(minutes=30)
 
 
 @dataclass
@@ -13,6 +16,19 @@ class ActualBoilerTracker:
     seen_first: bool = False
     on_since: datetime | None = None
     unknown_start: bool = False  # it was already on when we first looked
+
+    def to_dict(self, now: datetime) -> dict:
+        if self.on_since is None:
+            return {}
+        return {"on_since": self.on_since.isoformat(), "unknown_start": self.unknown_start, "saved": now.isoformat()}
+
+    def restore(self, raw: dict, now: datetime) -> None:
+        """Carry a run that was on across a restart, unless the break was too long to assume it stayed on."""
+        if not raw.get("on_since") or now - datetime.fromisoformat(raw["saved"]) > MAX_GAP:
+            return
+        self.on_since = datetime.fromisoformat(raw["on_since"])
+        self.unknown_start = bool(raw.get("unknown_start", False))
+        self.seen_first = True
 
     def observe(self, now: datetime, is_on: bool) -> list[Event]:
         """Call on every refresh with the real switch state. Emits events only on a change."""

@@ -3,6 +3,14 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.5.1 - 28 December 2026
+
+- A boiler run that is under way when Home Assistant restarts now keeps its start time, so the day's actual
+  run time is right. (After a break of more than 30 minutes it is still left out.)
+- Overshoot now only counts a room that has been heated. A warm room cooling after its target drops, to eco
+  for example, no longer shows as several degrees over.
+- Figures already recorded are not changed.
+
 ## 0.5.0 - 28 December 2026
 
 - Rooms are headed by floor and then by group, on the Tempera Rooms screen and on all three dashboard cards.
