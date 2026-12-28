@@ -798,6 +798,7 @@ class TemperaCoordinator:
             "type": [row for row in plan if row[0] <= minute][-1][2],
             "skip_dates": [d.isoformat() for d in rcfg.skip_dates if d >= now.date()],
             "group": next((g["name"] for g in self.config.groups if g["id"] == _b.group), None),
+            "group_id": _b.group,
             "can": sorted(can),
             "min_temp": rcfg.min_temp,
             "max_temp": rcfg.max_temp,
@@ -872,6 +873,7 @@ class TemperaCoordinator:
                 "time": now.isoformat(),
                 "last_refresh": self.last_refresh.isoformat() if self.last_refresh else None,
             },
+            "groups": [{"id": g["id"], "name": g["name"]} for g in self.config.groups],
             "rooms": rooms,
             "modes": [m for m in self.config.params.house_temps if m != "boost"],
         }

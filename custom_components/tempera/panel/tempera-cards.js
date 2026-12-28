@@ -4,6 +4,8 @@
  * What may be changed, and within which limits, is enforced by the backend; this file only draws.
  */
 
+import { GROUP_BY, headed } from "./tempera-lib.js?v=0.5.0";
+
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -13,8 +15,7 @@ const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");
 const advanceLabel = (r) => (r.advanced ? "Cancel advance"
   : r.advance_to ? `Advance to ${r.advance_to.name ? cap(r.advance_to.name) : `${Math.round(r.advance_to.temp * 10) / 10}°`}` : null);
 const activeType = (r) => (r.override_until ? r.override_mode : r.boost_until ? null : r.type);
-const floorHeading = (rooms, i) => (rooms.some((r) => r.floor) && (!i || rooms[i - 1].floor !== rooms[i].floor)
-  ? `<h3 class="floor">${esc(rooms[i].floor || "Other")}</h3>` : "");
+const headings = (h) => `${h.floor ? `<h3 class="floor">${esc(h.floor)}</h3>` : ""}${h.group ? `<h4 class="group">${esc(h.group)}</h4>` : ""}`;
 const deg = (v) => (v == null ? "–" : `${Number(v).toFixed(1)}°`);
 const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 const clock = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
@@ -72,6 +73,7 @@ const STYLE = `
   .ok { color:var(--success-color,#2e7d32); font-size:13px; margin-bottom:8px; }
   .muted { color:var(--secondary-text-color); font-size:12px; }
   .floor { grid-column:1 / -1; margin:14px 0 4px; font-size:13px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--secondary-text-color); }
+  .group { margin:8px 0 2px; font-size:13px; font-weight:500; color:var(--primary-color); }
 `;
 
 class TemperaOverviewCard extends HTMLElement {
@@ -133,6 +135,8 @@ class TemperaOverviewCard extends HTMLElement {
     if (!this.config.rooms?.length) return all;
     return all.filter((r) => this.config.rooms.includes(r.id)); // always in Tempera's order
   }
+
+  _headed(rooms) { return headed(rooms, this.state.groups, this.config.group_by || "both"); }
 
   _parts(r) {
     if (!this.editable) return [];
@@ -317,7 +321,7 @@ class TemperaOverviewCard extends HTMLElement {
     else {
       if (this.config.show_house !== false) body += this._house();
       const rooms = this._rooms();
-      body += rooms.map((r, i) => floorHeading(rooms, i) + this._room(r)).join("") || `<div class="muted">No rooms set up yet.</div>`;
+      body += this._headed(rooms).map((h) => headings(h) + this._room(h.room)).join("") || `<div class="muted">No rooms set up yet.</div>`;
       if (this.editable && rooms.length && !rooms.some((r) => this._parts(r).length)) body += `<div class="muted">View only for your account.</div>`;
     }
     this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card>${body}</ha-card>`;
@@ -352,6 +356,7 @@ class TemperaCardEditor extends HTMLElement {
     const { key, value } = e.target.dataset;
     const config = { ...this.config };
     if (key === "title") config.title = e.target.value;
+    else if (key === "group_by") config.group_by = e.target.value;
     else if (key === "show_house" || key === "show_timeline") config[key] = e.target.checked;
     else {
       const all = key === "rooms" ? (this.rooms || []).map((r) => r.id) : PARTS.map((p) => p[0]);
@@ -367,8 +372,9 @@ class TemperaCardEditor extends HTMLElement {
   _render() {
     const c = this.config;
     const check = (key, on, text, value = "") => `<label><input type="checkbox" data-key="${key}" data-value="${esc(value)}" ${on ? "checked" : ""}> ${esc(text)}</label>`;
-    this.shadowRoot.innerHTML = `<style>label{display:block;margin:6px 0} h4{margin:12px 0 4px} input[type=text]{width:100%;padding:6px}</style>
+    this.shadowRoot.innerHTML = `<style>label{display:block;margin:6px 0} h4{margin:12px 0 4px} input[type=text],select{width:100%;padding:6px}</style>
       <label>Title<input type="text" data-key="title" value="${esc(c.title ?? "Heating")}"></label>
+      <label>Headings<select data-key="group_by">${GROUP_BY.map(([k, t]) => `<option value="${k}" ${(c.group_by || "both") === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       ${check("show_house", c.show_house !== false, "Show the house line")}
       ${check("show_timeline", c.show_timeline !== false, "Show today's timeline")}
       <h4>Rooms</h4>${(this.rooms || []).map((r) => check("rooms", !c.rooms?.length || c.rooms.includes(r.id), r.name, r.id)).join("")}
@@ -490,7 +496,7 @@ class TemperaHouseCard extends TemperaOverviewCard {
       body = `${this.config.show_house === false ? "" : this._boiler()}
         ${this.state.hub.mode === "active" ? "" : `<div class="muted">Watching only: these buttons do not change the heating yet.</div>`}
         ${rooms.some((r) => (r.can || []).includes("temporary")) ? "" : `<div class="muted">This login cannot change temperatures.</div>`}
-        <div class="rooms">${rooms.map((r, i) => floorHeading(rooms, i) + this._houseRoom(r)).join("")}</div>`;
+        <div class="rooms">${this._headed(rooms).map((h) => headings(h) + this._houseRoom(h.room)).join("")}</div>`;
     }
     const title = this.config.title ?? "Heating";
     this.shadowRoot.innerHTML = `<style>${STYLE}${HOUSE_STYLE}</style><ha-card>${title ? `<h2>${esc(title)}</h2>` : ""}${body}</ha-card>`;

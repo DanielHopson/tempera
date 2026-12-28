@@ -3,11 +3,11 @@
  * - <tempera-admin-panel> : schedule, groups and settings for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.4.0";
-import { Base } from "./tempera-base.js?v=0.4.0";
-import { activeType, advanceLabel,
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.5.0";
+import { Base } from "./tempera-base.js?v=0.5.0";
+import { activeType, advanceLabel, headed,
   STYLE, addDays, cap, dayGraph, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.4.0";
+} from "./tempera-lib.js?v=0.5.0";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
@@ -21,8 +21,6 @@ export function untilText(iso, now) {
 }
 
 /** What a room is doing, in a few words. */
-export const floorHeading = (rooms, i) => (rooms.some((r) => r.floor) && (!i || rooms[i - 1].floor !== rooms[i].floor)
-  ? `<h2 style="margin:8px 0 0">${esc(rooms[i].floor || "Other")}</h2>` : "");
 
 function roomStatus(r, now) {
   const heating = r.demand ? "Heating · " : "";
@@ -257,7 +255,7 @@ class TemperaHomePanel extends Base {
       <div class="between"><h2 style="margin:0;font-size:20px">${esc(now.toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" }))}</h2>
         <span class="muted">${h.outdoor == null ? "" : `Outside ${fmtSet(h.outdoor)}`}${h.context !== "home" ? ` · House ${esc(h.context)}` : ""}</span></div>
       ${this._legend()}
-      ${s.rooms.length ? s.rooms.map((r, i) => `${floorHeading(s.rooms, i)}${this._roomCard(r)}`).join("") : `<p class="muted">No rooms set up yet.${s.admin ? " Open Settings to add rooms." : ""}</p>`}`;
+      ${s.rooms.length ? headed(s.rooms, s.groups).map((h) => `${h.floor ? `<h2 style="margin:8px 0 0">${esc(h.floor)}</h2>` : ""}${h.group ? `<h3 style="margin:2px 0 0;font-size:14px;color:var(--primary-color)">${esc(h.group)}</h3>` : ""}${this._roomCard(h.room)}`).join("") : `<p class="muted">No rooms set up yet.${s.admin ? " Open Settings to add rooms." : ""}</p>`}`;
   }
 
   _legend() {

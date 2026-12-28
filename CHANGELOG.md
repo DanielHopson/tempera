@@ -3,6 +3,13 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.5.0 - 28 December 2026
+
+- Rooms are headed by floor and then by group, on the Tempera Rooms screen and on all three dashboard cards.
+  A group that spans floors appears under each.
+- Each card has a new "Headings" setting: floor then group (the default), floor, group, or no headings.
+- The admin "Groups" tab is now "Floors & groups", so the floor settings are easier to find.
+
 ## 0.4.0 - 28 December 2026
 
 - Choose a temperature type (Comfort, Eco or your own) from the room screen and the control card.

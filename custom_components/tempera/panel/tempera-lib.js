@@ -512,3 +512,37 @@ export const STYLE = `
   .handle { position:absolute; z-index:2; width:28px; height:44px; padding:0; border-radius:8px; border:2px solid; background:var(--card-background-color,#fff); touch-action:none; cursor:ew-resize; font:inherit; }
   .hours { display:flex; justify-content:space-between; margin:0 14px 0 42px; font-size:11px; color:var(--secondary-text-color); }
 `;
+
+export const GROUP_BY = [["both", "Floor, then group"], ["floor", "Floor"], ["group", "Group"], ["none", "No headings"]];
+
+/** Rooms in the order to show them, each with the headings to draw above it.
+ *  Floor is the upper level: a group that spans floors appears once under each. */
+export function headed(rooms, groups = [], by = "both") {
+  const useFloor = (by === "both" || by === "floor") && rooms.some((r) => r.floor);
+  const useGroup = by === "both" || by === "group";
+  const floors = [...new Set(rooms.map((r) => r.floor || ""))]; // rooms arrive in floor order
+  const place = (r) => { const i = groups.findIndex((g) => g.id === r.group_id); return i < 0 ? groups.length : i; };
+  const floorAt = (r) => (useFloor ? floors.indexOf(r.floor || "") : 0);
+  const sorted = [...rooms].sort((a, b) => floorAt(a) - floorAt(b) || (useGroup ? place(a) - place(b) : 0));
+  let floor, group, grouped = false;
+  return sorted.map((room) => {
+    const out = { room, floor: null, group: null };
+    const f = useFloor ? room.floor || "Other" : "";
+    if (f !== floor) {
+      floor = f;
+      group = undefined;
+      grouped = false;
+      if (useFloor) out.floor = f;
+    }
+    if (useGroup) {
+      const g = groups[place(room)]?.name || "";
+      if (g !== group) {
+        group = g;
+        // rooms in no group only need a heading when they follow a group
+        if (g || grouped) out.group = g || "Other";
+        grouped ||= !!g;
+      }
+    }
+    return out;
+  });
+}
