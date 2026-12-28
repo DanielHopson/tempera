@@ -3,11 +3,11 @@
  * - <tempera-admin-panel> : schedule, groups and settings for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.9.1";
-import { Base } from "./tempera-base.js?v=0.9.1";
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.9.2";
+import { Base } from "./tempera-base.js?v=0.9.2";
 import { activeType, advanceLabel, headed, HOUSE_ACTIONS, helpBox, houseControl, houseMessage, keepState,
   STYLE, addDays, cap, dayGraph, duration, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.9.1";
+} from "./tempera-lib.js?v=0.9.2";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;

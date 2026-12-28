@@ -89,7 +89,7 @@ async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry", async_a
 
         def __init__(self, kind: str, zone_id: str, name: str) -> None:
             super().__init__(zone_key(kind, zone_id), f"{name} {kind} calling for heat",
-                             device_info(hass, zone=(kind, zone_id, name)))
+                             device_info(hass, coord, zone=(kind, zone_id, name)))
             self._zone = (kind, zone_id)
 
         def _rooms(self) -> list[str]:

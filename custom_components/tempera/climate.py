@@ -23,9 +23,14 @@ async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry", async_a
     from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 
     coord = hass.data[DOMAIN][entry.entry_id]
+    # Home Assistant renamed these in 2026; older versions only know the old names.
+    native = hasattr(ClimateEntity, "native_current_temperature")
 
     class Thermostat(entity_base(), ClimateEntity):
-        _attr_temperature_unit = UnitOfTemperature.CELSIUS
+        if native:
+            _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+        else:
+            _attr_temperature_unit = UnitOfTemperature.CELSIUS
         _attr_hvac_modes = [HVACMode.HEAT, HVACMode.OFF]
         _attr_target_temperature_step = 0.5
         _enable_turn_on_off_backwards_compatibility = False
@@ -46,13 +51,18 @@ async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry", async_a
         def available(self) -> bool:
             return bool(self._known())
 
-        @property
-        def current_temperature(self):
+        def _current(self):
             return self._mean(coord.decisions[r].numbers.get("current") for r in self._known())
 
-        @property
-        def target_temperature(self):
+        def _target(self):
             return self._mean(coord.decisions[r].setpoint for r in self._known())
+
+        if native:
+            native_current_temperature = property(_current)
+            native_target_temperature = property(_target)
+        else:
+            current_temperature = property(_current)
+            target_temperature = property(_target)
 
         @property
         def min_temp(self):

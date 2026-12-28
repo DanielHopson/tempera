@@ -1,5 +1,5 @@
 /* The Modes page: add, copy, change and delete house modes. */
-import { clone, esc, modeNames, slugify } from "./tempera-lib.js?v=0.9.1";
+import { clone, esc, modeNames, slugify } from "./tempera-lib.js?v=0.9.2";
 
 const CONTEXT_LABEL = [["home", "At home"], ["away", "Away"], ["holiday", "On holiday"]];
 const WHO_LABEL = [["rooms", "Anyone who can change every room"], ["everyone", "Everyone"], ["admins", "Admins only"], ["people", "Chosen people"]];

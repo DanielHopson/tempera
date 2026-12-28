@@ -3,6 +3,14 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.9.2 - 28 December 2026
+
+Ready for Home Assistant in 2027.
+
+- Updated the thermostats and devices to Home Assistant's new names, so they keep working after the old ones are
+  removed during 2027. Older Home Assistant versions still work.
+- Nothing changes in how your heating behaves.
+
 ## 0.9.1 - 28 December 2026
 
 Help where you need it.

@@ -107,22 +107,42 @@ def rooms_from_discovery(hass: "HomeAssistant", ignore: set[str], include_unsugg
     return rooms, warnings
 
 
+def _via_hub(coord) -> dict:
+    """How a room or zone device points at the house device. Newer Home Assistant wants its registry id."""
+    hub_id = getattr(coord, "hub_device_id", None)
+    return {"via_device_id": hub_id} if hub_id else {"via_device": (DOMAIN, "hub")}
+
+
+def register_hub(hass: "HomeAssistant", entry_id: str) -> str | None:
+    """Create the house device before anything points at it. None where ids are not supported."""
+    from inspect import signature
+
+    from homeassistant.helpers import device_registry as dr
+
+    registry = dr.async_get(hass)
+    if "via_device_id" not in signature(registry.async_get_or_create).parameters:
+        return None
+    return registry.async_get_or_create(config_entry_id=entry_id, identifiers={(DOMAIN, "hub")},
+                                        name="Tempera", manufacturer="Tempera").id
+
+
 def device_info(hass: "HomeAssistant", coord=None, room_id: str | None = None, zone: tuple | None = None):
     """The device an entity belongs to: the house, one room, or one group or floor."""
     from homeassistant.helpers import area_registry as ar
     from homeassistant.helpers.device_registry import DeviceInfo
 
     hub = (DOMAIN, "hub")
+    via = _via_hub(coord)
     if room_id is not None:
         cfg, binding = coord.config.rooms[room_id]
         area = ar.async_get(hass).async_get_area(binding.area_id) if binding.area_id else None
         extra = {"suggested_area": area.name} if area else {}
         return DeviceInfo(identifiers={(DOMAIN, room_device(room_id))}, name=f"Tempera {cfg.name}",
-                          manufacturer="Tempera", model="Room", via_device=hub, **extra)
+                          manufacturer="Tempera", model="Room", **via, **extra)
     if zone is not None:
         kind, zone_id, name = zone
         return DeviceInfo(identifiers={(DOMAIN, zone_device(kind, zone_id))}, name=f"Tempera {name} {kind}",
-                          manufacturer="Tempera", model=kind.title(), via_device=hub)
+                          manufacturer="Tempera", model=kind.title(), **via)
     return DeviceInfo(identifiers={hub}, name="Tempera", manufacturer="Tempera")
 
 
@@ -139,4 +159,4 @@ def remove_stale(hass: "HomeAssistant", entry_id: str, coord) -> None:
     registry = dr.async_get(hass)
     for device in dr.async_entries_for_config_entry(registry, entry_id):
         if not any(domain == DOMAIN and key in devices for domain, key in device.identifiers):
-            registry.async_update_device(device.id, remove_config_entry_id=entry_id)
+            registry.async_remove_device(device.id)
