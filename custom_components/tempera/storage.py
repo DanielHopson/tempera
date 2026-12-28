@@ -9,6 +9,7 @@ from .const import (
     STORAGE_KEY_CONFIG,
     STORAGE_KEY_EVENTS,
     STORAGE_KEY_HISTORY,
+    STORAGE_KEY_LEARNING,
     STORAGE_KEY_ROLLUPS,
     STORAGE_VERSION,
 )
@@ -43,6 +44,8 @@ class TemperaStorage:
         self.rollups = Rollups()
         self._history_store = Store(hass, STORAGE_VERSION, STORAGE_KEY_HISTORY)
         self.history = History()
+        self._learning_store = Store(hass, STORAGE_VERSION, STORAGE_KEY_LEARNING)
+        self.learning: dict[str, Any] = {}
 
     async def async_load(self) -> None:
         stored = await self._config_store.async_load()
@@ -55,6 +58,7 @@ class TemperaStorage:
         raw_rollups = await self._rollups_store.async_load()
         if raw_rollups:
             self.rollups = Rollups.from_dict(raw_rollups)
+        self.learning = await self._learning_store.async_load() or {}
         raw_history = await self._history_store.async_load()
         if raw_history:
             self.history = History.from_dict(raw_history)
@@ -67,6 +71,9 @@ class TemperaStorage:
 
     async def async_save_rollups(self) -> None:
         await self._rollups_store.async_save(self.rollups.to_dict())
+
+    async def async_save_learning(self) -> None:
+        await self._learning_store.async_save(self.learning)
 
     async def async_save_history(self) -> None:
         await self._history_store.async_save(self.history.to_dict())

@@ -1,17 +1,19 @@
 /* Schedule, Groups and Settings, plus the log, stats and access pages.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.7.0";
+import { Base } from "./tempera-base.js?v=0.9.0";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
   matchEntities, modeNames, moveRange, nearestType, newModeError, niceDay, normalise, ownValues, parseList,
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
-} from "./tempera-lib.js?v=0.7.0";
+} from "./tempera-lib.js?v=0.9.0";
+import { modeAction, modesPage, modeValue } from "./tempera-modes.js?v=0.9.0";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
+const LEARNED = { minutes_per_degree: "Warm-up min per degree", mpd_per_outdoor_deg: "Extra for cold days", dead_time_minutes: "Delay before warming (min)", coast_margin: "Early stop margin (°C)", cooling_rate: "Cooling rate" };
 const PLOT = 240, PAD = 8.7; // plot height, side padding in %
 
 /** [key, label, type, step, hint] */
@@ -37,6 +39,11 @@ const ADVANCED = [
     ["default_on_percent", "Valve % with no temperature", "number", 5],
     ["coef_int", "TPI inside coefficient", "number", 0.01],
     ["coef_ext", "TPI outside coefficient", "number", 0.01],
+  ]],
+  ["Learning", "heating", [
+    ["learning", "Learning", "select", ["suggest", "auto", "off"]],
+    ["mpd_per_outdoor_deg", "Warm-up change per degree colder (negative)", "number", 0.1, "Blank: not learned"],
+    ["cooling_rate", "Cooling rate", "number", 0.001, "Sets how early heating stops. Blank: not learned"],
   ]],
   ["Safety and limits", "temperatures", [
     ["min_temp", "Lowest temperature people can pick (°C)", "number", 0.5, "Blank: no limit"],
@@ -81,7 +88,7 @@ export class TemperaAdminPanel extends Base {
   }
   set route(r) {
     const page = (r?.path || "").split("/")[1];
-    if (["schedule", "groups", "settings", "log", "stats", "access"].includes(page) && page !== this.page) {
+    if (["schedule", "modes", "groups", "learning", "settings", "log", "stats", "access"].includes(page) && page !== this.page) {
       this.page = page;
       if (this.cfg) this._enter(page);
     }
@@ -137,7 +144,8 @@ export class TemperaAdminPanel extends Base {
     this.msg = null;
     if (page === "log") await this._loadLog();
     if (page === "stats") await this._loadStats();
-    if (page === "settings" || page === "access") await this._loadUsers();
+    if (page === "learning") await this._loadLearning();
+    if (page === "settings" || page === "access" || page === "modes") await this._loadUsers();
     this._render();
   }
 
@@ -189,7 +197,8 @@ export class TemperaAdminPanel extends Base {
     if (value === null && path === top) delete scope.target[top];
   }
 
-  _pickValue(what, value) {
+  _pickValue(what, value, el) {
+    if (what === "mode") return modeValue(this, el.dataset, value);
     const room = this.cfg.rooms.find((r) => `r:${r.id}` === this.who);
     if (what === "who") this.who = value;
     else if (what === "scope") { this.scope = value; this.dayTab = 0; this.sel = 0; }
@@ -318,6 +327,7 @@ export class TemperaAdminPanel extends Base {
       case "save": return this._save(false);
       case "revert": this.busy = false; await this._loadConfig(); this.msg = { kind: "ok", text: "Changes undone." }; break;
       // schedule
+      case "addmode": case "copymode": case "delmode": case "movemode": case "addrow": case "delrow": modeAction(this, d); break;
       case "daymode": this._dayMode(d.mode); break;
       case "daytab": this.dayTab = Number(d.idx); this.sel = 0; break;
       case "zoom": this.zoom = Number(d.idx); break;
@@ -483,6 +493,7 @@ export class TemperaAdminPanel extends Base {
       case "goactive": if (confirm("Switch the whole hub to ACTIVE? Tempera will then be allowed to control the boiler and any room marked Live. Save to apply.")) this.cfg.hub.mode = "active"; break;
       case "goobserve": this.cfg.hub.mode = "observe"; break;
       // log, access
+      case "learn": await this._learnAction(d.do, d.scope); break;
       case "reloadlog": await this._loadLog(); break;
       case "addusergroup": {
         const name = (prompt("Group of people: name?") || "").trim();
@@ -861,6 +872,67 @@ export class TemperaAdminPanel extends Base {
       ${cards}<button class="btn secondary" data-action="addgroup">+ New group</button>`;
   }
 
+  // ---------------------------------------------------------------- learning
+
+  async _loadLearning() {
+    try { this.learning = await this._ws({ type: "tempera/learning" }); }
+    catch (e) { this.msg = { kind: "err", text: e.message || String(e) }; }
+  }
+
+  async _learnAction(action, scope) {
+    if (this.dirty) { this.msg = { kind: "err", text: "Save or undo your other changes first." }; return; }
+    if (action === "relearn" && !confirm("Forget what has been learned here and start again? Current settings stay.")) return;
+    if (action === "apply") {
+      const lines = this.learning.rooms.filter((r) => this._inScope(r.id, scope))
+        .flatMap((r) => Object.entries(r.proposed).map(([k, v]) => `${r.name}: ${LEARNED[k]} ${r.current[k] ?? "not set"} → ${v}`));
+      if (!lines.length) { this.msg = { kind: "warn", text: "Nothing to apply yet." }; return; }
+      if (!confirm(`Apply these?\n\n${lines.join("\n")}`)) return;
+    }
+    try {
+      const res = await this._ws({ type: "tempera/learning_action", action, scope });
+      this.learning = res.report;
+      await this._loadConfig();
+      const done = Array.isArray(res.done) ? res.done.join(", ") : Object.entries(res.done).map(([n, c]) => `${n}: ${c} warm-ups`).join(", ");
+      this.msg = { kind: "ok", text: done ? `Done. ${done}` : "Nothing to change." };
+    } catch (e) { this.msg = { kind: "err", text: e.message || String(e) }; }
+  }
+
+  _inScope(id, scope) {
+    const [kind, key] = scope.split(":");
+    if (scope === "all") return true;
+    if (kind === "room") return id === key;
+    const room = this.cfg.rooms.find((r) => r.id === id);
+    return kind === "group" ? room?.group === key : (this.learningFloors?.[key] || []).includes(id);
+  }
+
+  _learningPage() {
+    const l = this.learning;
+    if (!l) return `<p class="muted">Loading…</p>`;
+    this.learningFloors = Object.fromEntries(l.zones.filter((z) => z.kind === "floor").map((z) => [z.id, z.rooms || []]));
+    const button = (action, scope, label, cls = "btn secondary") => `<button class="${cls}" data-action="learn" data-do="${action}" data-scope="${esc(scope)}">${label}</button>`;
+    const bulk = (scope, label) => `<div class="setting"><b>${esc(label)}</b><div class="wrap">${button("apply", scope, "Apply")}${button("relearn", scope, "Relearn")}${button("history", scope, "Learn from history")}${button("suggest", scope, "Suggest")}${button("auto", scope, "Auto")}</div></div>`;
+    const s = l.savings;
+    const oil = (min, litres) => `${min} min${litres == null ? "" : ` · about ${litres} L`}`;
+    const savings = `<div class="card"><h2>Oil, last 7 days</h2>${s.days ? `
+      <div class="between"><span>Your boiler ran</span><b>${oil(s.actual_minutes, s.actual_litres)}</b></div>
+      <div class="between"><span>Tempera would have run it</span><b>${oil(s.would_minutes, s.would_litres)}</b></div>
+      ${s.actual_per_degree_day == null ? "" : `<div class="between muted"><span>Per degree of cold, per day: actual ${s.actual_per_degree_day} min, Tempera ${s.would_per_degree_day} min</span></div>`}
+      <span class="muted">${s.days} day${s.days === 1 ? "" : "s"} counted.${l.observe ? " A rough guide only: in Observe, rooms are warmed by your current system, not by Tempera's choices." : ""}</span>`
+      : `<span class="muted">No full day of boiler data yet.</span>`}</div>`;
+    const notes = l.suggestions.length ? `<div class="card"><h2>Suggestions</h2>${l.suggestions.map((n) => `<div class="setting">${esc(n)}</div>`).join("")}</div>` : "";
+    const rooms = l.rooms.map((r) => {
+      const changes = Object.entries(r.proposed).map(([k, v]) => `<div class="between"><span>${LEARNED[k]}</span><span>${r.current[k] ?? "–"} → <b>${v}</b></span></div>`).join("");
+      return `<div class="card"><div class="between"><h2 style="flex:1">${esc(r.name)}</h2><span class="muted">${r.mode === "off" ? "Off" : r.mode === "auto" ? "Auto" : "Suggest"}</span></div>
+        <span class="muted">${r.warm_ups} warm-up${r.warm_ups === 1 ? "" : "s"} learned (${r.needed} needed)${r.warm_ups >= r.needed ? ` · ${r.confidence} confidence` : ""}${r.on_time[1] ? ` · warm on time ${r.on_time[0]} of ${r.on_time[1]}` : ""}</span>
+        ${r.rates.length ? `<span class="muted">Minutes per degree when outside is ${r.rates.map(([o, m]) => `${o}°: ${m}`).join(", ")}</span>` : ""}
+        ${changes || `<span class="muted">${r.warm_ups < r.needed ? "Still gathering." : "Settings match what was learned."}</span>`}
+        <div class="wrap">${changes ? button("apply", `room:${r.id}`, "Apply", "btn") : ""}${r.can_undo ? button("undo", `room:${r.id}`, "Undo") : ""}${button("relearn", `room:${r.id}`, "Relearn")}${button("history", `room:${r.id}`, "Learn from history")}
+        ${r.mode === "auto" ? button("suggest", `room:${r.id}`, "Stop Auto") : button("auto", `room:${r.id}`, "Auto")}${r.mode === "off" ? button("suggest", `room:${r.id}`, "Turn on") : button("off", `room:${r.id}`, "Turn off")}</div></div>`;
+    }).join("");
+    const all = `<div class="card"><h2>Several rooms</h2>${bulk("all", "Whole house")}${l.zones.map((z) => bulk(`${z.kind}:${z.id}`, `${z.name} ${z.kind}`)).join("")}</div>`;
+    return `<span class="muted">Tempera watches how your rooms really heat and cool. It never turns the heating on to learn.</span>${savings}${notes}${rooms}${all}`;
+  }
+
   // ---------------------------------------------------------------- settings
 
   _details(key, title, body) {
@@ -1077,9 +1149,10 @@ export class TemperaAdminPanel extends Base {
       ${this._pick("Weather forecast", h("weather_entity"), ["weather"], { hint: "Optional: used to predict the graphs" })}
       ${this._pick("Workday sensor", h("workday_entity"), ["binary_sensor"], { hint: "Tells Tempera which weekdays are bank holidays" })}
       ${this._f("Bank holidays use", "params.bank_holiday_follows", { type: "select", options: FOLLOW_OPTIONS })}
+      ${this._f("Heating style", "params.heating_style", { type: "select", options: [["comfort", "Comfort first"], ["balanced", "Balanced"], ["save", "Save oil"]] })}
+      ${num("Rooms join a warm-up starting within (min)", "params.team_window_minutes", 1, "Blank: set by the heating style. 0: off")}
       ${this._pick("Anyone home", h("anyone_home_entity"), ["binary_sensor", "input_boolean"], { hint: "Off: the house is Away" })}
       ${this._pick("Long absence", h("long_absence_entity"), ["binary_sensor", "input_boolean"], { hint: "Optional: on when nobody has been home for a long time" })}
-      ${this._pick("Holiday mode", h("holiday_entity"), ["input_boolean", "binary_sensor"], { hint: "On: the house is on Holiday" })}
       ${num("Burner litres per hour", h("oil_litres_per_hour"), 0.1, "For the oil estimate")}
       ${this._f("Ignore integrations", h("ignore_platforms"), { type: "list", hint: "Their entities are never offered as valves or thermometers" })}
       ${num("Keep the log for (days)", h("event_retention_days"))}`)}
@@ -1125,6 +1198,9 @@ export class TemperaAdminPanel extends Base {
       ${num("Cold below (°C)", "params.cold_outdoor_below", 0.5)}
       ${num("Warm-up multiplier when cold", "params.cold_multiplier", 0.1)}
       ${num("Boost holds for (min)", "params.boost_hold_minutes")}
+      ${num("Return from holiday: warm-up multiplier", "params.holiday_return_margin", 0.1, "Allows for a house that has cooled right through")}
+      ${num("Return from holiday: start at most (hours) before", "params.holiday_return_max_hours")}
+      ${num("Return from holiday: ignore presence sensors for (min)", "params.holiday_return_grace_minutes")}
       ${num("Warm-up when the room temperature is unknown (min)", "params.unknown_temp_lead_minutes")}
       ${num("No heating when outside is within (°C) of the target", "params.cutout_margin", 0.5)}
       ${num("Skip warm-up if forecast high is at least (°C)", "params.forecast_skip_preheat_high", 0.5, "Not used yet")}`)}
@@ -1195,7 +1271,7 @@ export class TemperaAdminPanel extends Base {
     else {
       const msg = this.msg ? `<div class="banner ${this.msg.kind === "ok" ? "ok" : this.msg.kind === "err" ? "err" : "warn"}">${esc(this.msg.text)}</div>` : "";
       const live = this.cfg.hub.mode === "active" ? `<div class="banner warn">Active: Tempera may control the boiler and rooms marked Live.</div>` : "";
-      const page = { schedule: () => this._schedulePage(), groups: () => this._groupsPage(), settings: () => this._settingsPage(), log: () => this._logPage(), stats: () => this._statsPage(), access: () => this._accessPage() }[this.page]();
+      const page = { schedule: () => this._schedulePage(), modes: () => modesPage(this), groups: () => this._groupsPage(), learning: () => this._learningPage(), settings: () => this._settingsPage(), log: () => this._logPage(), stats: () => this._statsPage(), access: () => this._accessPage() }[this.page]();
       const save = this.dirty || this.busy
         ? `<div class="savebar"><button class="btn secondary" data-action="revert">Undo changes</button><button class="btn" data-action="save" ${this.busy ? "disabled" : ""}>${this.busy ? "Working…" : "Save"}</button></div>` : "";
       body = msg + live + page + save;

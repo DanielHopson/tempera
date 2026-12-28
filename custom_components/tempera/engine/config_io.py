@@ -4,6 +4,8 @@ This is the one format used by storage, the import service and the example confi
 """
 from __future__ import annotations
 
+import copy
+
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -14,7 +16,9 @@ from .driver import DriverSettings, TrvConfig
 from .health import HealthConfig
 from .layout import parse_floors
 from .watchdog import WatchdogConfig
+from .modes import default_modes, parse_modes
 from .room import (
+    HEATING_STYLES,
     DEFAULT_MATRIX,
     HubParams,
     PresenceRule,
@@ -79,6 +83,8 @@ class FullConfig:
     watchdog: WatchdogConfig = WatchdogConfig()
     health: HealthConfig = HealthConfig()
     antibounce: AntiBounceConfig = AntiBounceConfig()
+    # house modes people maintain (engine/modes.py)
+    house_modes: tuple[dict[str, Any], ...] = ()
 
 
 # What a group can share, and the room settings that go with each.
@@ -90,7 +96,7 @@ SHARED = {
         "minutes_per_degree", "dead_time_minutes", "trickle_enabled", "tolerance_lower", "tolerance_upper",
         "coast_margin", "coef_int", "coef_ext", "valve_policy", "call_open_pct", "min_open_pct", "min_open_trvs",
         "valve_limits", "window_open_delay_min", "window_close_delay_min", "stale_after_min", "stale_trv_after_min", "quiet_warn_min",
-        "default_on_percent",
+        "default_on_percent", "learning", "mpd_per_outdoor_deg", "cooling_rate",
     ),
 }
 INHERITABLE = tuple(k for keys in SHARED.values() for k in keys)
@@ -254,7 +260,16 @@ def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
         stale_trv_after_min=_minutes(raw, "stale_trv_after_min", 720.0),
         quiet_warn_min=_minutes(raw, "quiet_warn_min", 1440.0),
         default_on_percent=raw.get("default_on_percent", 10.0),
+        learning=raw.get("learning", "suggest"),
+        mpd_per_outdoor_deg=raw.get("mpd_per_outdoor_deg"),
+        cooling_rate=raw.get("cooling_rate"),
     )
+    if cfg.learning not in ("off", "suggest", "auto"):
+        raise ValueError(f"{cfg.name}: learning is off, suggest or auto")
+    for key in ("mpd_per_outdoor_deg", "cooling_rate"):
+        value = getattr(cfg, key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise ValueError(f"{cfg.name}: {key} must be a number")
     temp = raw.get("temp_source", {})
     binding = RoomBinding(
         room_id=rid,
@@ -324,6 +339,9 @@ def full_room_dict(cfg: RoomConfig, b: RoomBinding) -> dict[str, Any]:
         "stale_trv_after_min": cfg.stale_trv_after_min,
         "quiet_warn_min": cfg.quiet_warn_min,
         "default_on_percent": cfg.default_on_percent,
+        "learning": cfg.learning,
+        "mpd_per_outdoor_deg": cfg.mpd_per_outdoor_deg,
+        "cooling_rate": cfg.cooling_rate,
     }
     if cfg.presence:
         out["presence"] = {"sources": list(cfg.presence.sources), "match": cfg.presence.match}
@@ -405,6 +423,8 @@ def config_from_dict(raw: dict[str, Any], *, force_observe: bool = False) -> Ful
     if "bank_holiday_follows" in param_fields:
         param_fields["bank_holiday_follows"] = _follows(param_fields["bank_holiday_follows"]) or "sun"
     params = HubParams(house_temps=matrix, **param_fields)
+    if params.heating_style not in HEATING_STYLES:
+        raise ValueError(f"heating_style must be one of {', '.join(HEATING_STYLES)}")
     boiler = BoilerConfig(**raw.get("boiler", {}))
     driver = DriverSettings(**raw.get("driver", {}))
     checks = {}
@@ -428,7 +448,10 @@ def config_from_dict(raw: dict[str, Any], *, force_observe: bool = False) -> Ful
         if force_observe and binding.mode != "observe":
             binding = RoomBinding(**{**binding.__dict__, "mode": "observe"})
         rooms[cfg.room_id] = (cfg, binding)
-    return FullConfig(hub, params, boiler, driver, rooms, defaults, tuple(groups), tuple(parse_floors(raw.get("floors"))), **checks)
+    saved = raw.get("house_modes")
+    house_modes = parse_modes(default_modes(hub.holiday_entity) if saved is None else saved, matrix)
+    return FullConfig(hub, params, boiler, driver, rooms, defaults, tuple(groups), tuple(parse_floors(raw.get("floors"))),
+                      house_modes=house_modes, **checks)
 
 
 def config_to_dict(c: FullConfig) -> dict[str, Any]:
@@ -448,6 +471,7 @@ def config_to_dict(c: FullConfig) -> dict[str, Any]:
         "room_defaults": dict(c.room_defaults),
         "groups": [dict(g) for g in c.groups],
         "floors": [dict(f) for f in c.floors],
+        "house_modes": [copy.deepcopy(m) for m in c.house_modes],
         "rooms": [room_to_dict(cfg, b, layers_for(c.room_defaults, c.groups, b.group)) for cfg, b in c.rooms.values()],
     }
 

@@ -21,9 +21,12 @@ Same shape as `config`, but `rooms` is an object keyed by room id. Objects merge
 | All TRVs must be open before a room calls (or at least n) | `{"rooms": {"lounge": {"min_open_trvs": 0}}}` |
 | How far open counts | `{"boiler": {"min_valve_pct": 80}}` |
 | Boiler minimum run | `{"boiler": {"min_run_min": 10}}` |
+| Heating style | `{"params": {"heating_style": "save"}}` (comfort, balanced, save) |
+| Room learning | `{"rooms": {"lounge": {"learning": "auto"}}}` (off, suggest, auto) |
 | Fault warning limits | `{"health": {"offline_minutes": 60}, "watchdog": {"stall_minutes": 60}}` |
 | Turn off boiler cycling suggestions | `{"antibounce": {"mode": "off"}}` |
 | Remove a room | `{"remove_rooms": ["office"]}` |
+| Return-from-holiday warm-up | `{"params": {"holiday_return_margin": 1.5, "holiday_return_max_hours": 12, "holiday_return_grace_minutes": 120}}` |
 
 Days: `mon`..`sun`, `bank_holiday`. Setting `mode` to `active` on the hub or a room also needs
 `allow_active: true`. `permissions` replaces the whole list:
@@ -62,3 +65,16 @@ released and keep only their own settings.
   "first_day_evening_only": true, "last_day_morning_only": true, "bank_holidays": true, "skip": [], "extra": []}`.
   Days count from Monday as 0.
 - `hub.weather_entity` is optional and only improves the predicted graphs.
+
+## House modes
+
+`house_modes` in the config is the whole list (a patch replaces it). Each mode has `id`, `name`, `base`
+("schedule" or another mode's id), optional `context` (home, away, holiday: which temperature column) and
+`ignore_presence`, `ready_for_end`, `nobody_home` (one mode only), `entity` (input_boolean, switch or
+binary_sensor), `who` ("rooms": can change every room; "everyone"; "admins"; or a list of user ids), `house` (a
+setting for everything else) and `floors`, `groups`, `rooms` (id to setting). A setting is
+`{"follow": "schedule"}`, `{"target": "frost"}` or `{"ranges": [["07:00", "09:00", "comfort"]], "base": "eco"}`.
+
+`tempera.set_house_mode` (admin): `mode` is "schedule" or a mode's id or name, with optional `until` (date and time)
+or `days`. Websocket: `tempera/house_mode` (mode, until), `tempera/book_mode` (mode, start, end),
+`tempera/cancel_booking` (booking). Bookings may not overlap.

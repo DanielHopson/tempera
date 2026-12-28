@@ -2,7 +2,7 @@
 changes configuration is checked here on the backend, not just hidden in the UI."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
 from . import api
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 def async_register(hass: "HomeAssistant") -> None:
     import voluptuous as vol
     from homeassistant.components import websocket_api
+    from homeassistant.util import dt as dt_util
 
     def _admin_ok(connection, coord) -> bool:
         u = connection.user
@@ -90,6 +91,59 @@ def async_register(hass: "HomeAssistant") -> None:
             connection.send_error(msg["id"], "invalid", str(err))
             return
         connection.send_result(msg["id"], _view(coord, connection))
+
+    def _when(text: str | None):
+        """A time without a zone is Home Assistant's local time."""
+        if not text:
+            return None
+        value = datetime.fromisoformat(text)
+        return value if value.tzinfo else value.replace(tzinfo=dt_util.get_default_time_zone())
+
+    async def _house_action(connection, msg, coord, mode: str, action) -> None:
+        u = connection.user
+        try:
+            if not coord.may_mode(u.id, u.is_admin, coord.find_mode(mode)):
+                connection.send_error(msg["id"], "unauthorized", "You may not switch that heating mode")
+                return
+            await action(u.name or "a card")
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid", str(err))
+            return
+        connection.send_result(msg["id"], _view(coord, connection))
+
+    @websocket_api.websocket_command({
+        vol.Required("type"): "tempera/house_mode", vol.Required("mode"): str, vol.Optional("until"): str,
+    })
+    @websocket_api.async_response
+    async def ws_house_mode(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if coord:
+            await _house_action(connection, msg, coord, msg["mode"], lambda who: coord.async_house_mode(
+                msg["mode"], _when(msg.get("until")), who))
+
+    @websocket_api.websocket_command({
+        vol.Required("type"): "tempera/book_mode", vol.Required("mode"): str, vol.Required("start"): str,
+        vol.Required("end"): str,
+    })
+    @websocket_api.async_response
+    async def ws_book_mode(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if coord:
+            await _house_action(connection, msg, coord, msg["mode"], lambda who: coord.async_book_mode(
+                msg["mode"], _when(msg["start"]), _when(msg["end"]), who))
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/cancel_booking", vol.Required("booking"): str})
+    @websocket_api.async_response
+    async def ws_cancel_booking(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if not coord:
+            return
+        booked = next((b for b in coord.house.bookings if b.id == msg["booking"]), None)
+        if booked is None:
+            connection.send_error(msg["id"], "not_found", "There is no such booking")
+            return
+        await _house_action(connection, msg, coord, booked.mode,
+                            lambda who: coord.async_cancel_booking(booked.id, who))
 
     @websocket_api.websocket_command({vol.Required("type"): "tempera/advance", vol.Required("room_id"): str})
     @websocket_api.async_response
@@ -182,6 +236,42 @@ def async_register(hass: "HomeAssistant") -> None:
         await coord.storage.async_save_config()
         connection.send_result(msg["id"], {"saved": True})
 
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/learning"})
+    @websocket_api.async_response
+    async def ws_learning(hass_, connection, msg):
+        coord = _need_admin(hass_, connection, msg)
+        if coord:
+            connection.send_result(msg["id"], coord.learning_report())
+
+    @websocket_api.websocket_command({
+        vol.Required("type"): "tempera/learning_action",
+        vol.Required("action"): vol.In(("apply", "undo", "relearn", "history", "off", "suggest", "auto")),
+        vol.Required("scope"): str,
+    })
+    @websocket_api.async_response
+    async def ws_learning_action(hass_, connection, msg):
+        coord = _need_admin(hass_, connection, msg)
+        if not coord:
+            return
+        action = msg["action"]
+        try:
+            rids = coord.learning_scope(msg["scope"])
+            if action == "apply":
+                done = await coord.async_apply_learning(rids)
+            elif action == "undo":
+                done = await coord.async_undo_learning(rids)
+            elif action == "relearn":
+                done = await coord.async_relearn(rids)
+            elif action == "history":
+                done = await coord.async_seed(rids)
+            else:
+                done = await coord.async_set_learning_mode(rids, action)
+        except ValueError as err:
+            connection.send_error(msg["id"], "refused", str(err))
+            return
+        await coord.async_refresh()
+        connection.send_result(msg["id"], {"done": done, "report": coord.learning_report()})
+
     @websocket_api.websocket_command({vol.Required("type"): "tempera/get_config"})
     @websocket_api.async_response
     async def ws_get_config(hass_, connection, msg):
@@ -267,6 +357,6 @@ def async_register(hass: "HomeAssistant") -> None:
             await coord.storage.async_save_config()
             connection.send_result(msg["id"], {"saved": True})
 
-    for cmd in (ws_state, ws_boost, ws_advance, ws_get_config, ws_save_config, ws_discover, ws_events, ws_rollups, ws_users, ws_set_admin_users,
+    for cmd in (ws_state, ws_house_mode, ws_book_mode, ws_cancel_booking, ws_boost, ws_advance, ws_get_config, ws_learning, ws_learning_action, ws_save_config, ws_discover, ws_events, ws_rollups, ws_users, ws_set_admin_users,
                 ws_set_temperature, ws_edit_room, ws_get_permissions, ws_set_permissions, ws_day, ws_skip):
         websocket_api.async_register_command(hass, cmd)

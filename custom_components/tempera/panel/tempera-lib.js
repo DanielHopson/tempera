@@ -551,3 +551,47 @@ export function headed(rooms, groups = [], by = "both") {
     return out;
   });
 }
+
+/** A time for a datetime-local box, in this browser's time. */
+const localInput = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const when = (iso) => new Date(iso).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const BOX = 'style="min-height:40px;font:inherit;max-width:100%"';
+const ROW = 'style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"';
+
+/** The whole-house mode buttons, the end time of the mode that is on, and bookings. */
+export function houseControl(hub) {
+  if (!hub.house_mode) return "";
+  const modes = hub.house_modes || [];
+  const button = (m) => `<button class="btn ${hub.house_mode === m.id ? "" : "secondary"}" data-action="house" data-mode="${esc(m.id)}" aria-pressed="${hub.house_mode === m.id}" ${m.can ? "" : "disabled"}>${esc(m.name)}</button>`;
+  const current = modes.find((m) => m.id === hub.house_mode);
+  const end = hub.house_mode === "schedule" ? "" : `<div style="margin-top:8px">${esc(hub.mode_until ? `Until ${when(hub.mode_until)}` : "No end time set")}</div>
+    <div ${ROW}><input type="datetime-local" data-house="until" value="${localInput(hub.mode_until)}" aria-label="Ends at" ${current?.can ? "" : "disabled"} ${BOX}>
+    <button class="btn secondary" data-action="house-until" data-mode="${esc(hub.house_mode)}" ${current?.can ? "" : "disabled"}>Set end time</button></div>`;
+  const booked = (hub.bookings || []).map((b) => `<div ${ROW}><span style="flex:1">${esc(b.name)}: ${esc(when(b.start))} to ${esc(when(b.end))}</span>
+    <button class="btn secondary" data-action="unbook" data-booking="${esc(b.id)}" ${modes.find((m) => m.id === b.mode)?.can ? "" : "disabled"}>Cancel</button></div>`).join("");
+  const bookable = modes.filter((m) => m.id !== "schedule" && m.can);
+  const form = !bookable.length ? "" : `<details data-key="booking" style="margin-top:8px"><summary>Book a mode in advance</summary>
+    <div ${ROW}><select data-house="book-mode" aria-label="Mode" ${BOX}>${bookable.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select></div>
+    <div ${ROW}><span>From</span><input type="datetime-local" data-house="book-start" aria-label="From" ${BOX}></div>
+    <div ${ROW}><span>To</span><input type="datetime-local" data-house="book-end" aria-label="To" ${BOX}>
+    <button class="btn secondary" data-action="book">Book</button></div></details>`;
+  return `<div class="house" style="margin:8px 0"><div style="display:flex;gap:6px;flex-wrap:wrap">${modes.map(button).join("")}</div>${end}${booked}${form}</div>`;
+}
+
+export const HOUSE_ACTIONS = ["house", "house-until", "book", "unbook"];
+
+/** The message a tap on those controls sends, or null. */
+export function houseMessage(button, root) {
+  const { action, mode, booking } = button.dataset;
+  const value = (name) => root.querySelector(`[data-house="${name}"]`)?.value;
+  if (action === "house") return { type: "tempera/house_mode", mode };
+  if (action === "unbook") return { type: "tempera/cancel_booking", booking };
+  if (action === "house-until") return value("until") ? { type: "tempera/house_mode", mode, until: value("until") } : null;
+  if (action !== "book") return null;
+  const [start, end] = [value("book-start"), value("book-end")];
+  return start && end ? { type: "tempera/book_mode", mode: value("book-mode"), start, end } : null;
+}

@@ -24,7 +24,8 @@ FIXED_KEYS = {
 }
 TRV_KEYS = ("climate", "opening_number", "closing_number")
 LIST_KEYS = ("skip_dates",)
-OPTIONAL_NUMBERS = ("min_temp", "max_temp", "long_absence_temp", "oil_litres_per_hour", "forecast_skip_preheat_high")
+OPTIONAL_NUMBERS = ("min_temp", "max_temp", "long_absence_temp", "oil_litres_per_hour", "forecast_skip_preheat_high",
+                    "team_window_minutes", "mpd_per_outdoor_deg", "cooling_rate")
 
 
 def _number(v: Any) -> bool:
@@ -101,7 +102,7 @@ def _check_room(rid: str, patch: dict, current: dict, allowed: set, modes: set) 
 
 def apply_patch(config: dict[str, Any], patch: dict[str, Any], *, create_rooms: bool = False) -> dict[str, Any]:
     """A new config dict with the patch applied and validated. Raises ValueError."""
-    _known("patch", patch, (*SECTIONS, "room_defaults", "groups", "floors", "rooms", "remove_rooms"))
+    _known("patch", patch, (*SECTIONS, "room_defaults", "groups", "floors", "house_modes", "rooms", "remove_rooms"))
     parsed = config_from_dict(config)
     current = config_to_dict(parsed)
     out = copy.deepcopy(current)
@@ -119,6 +120,10 @@ def apply_patch(config: dict[str, Any], patch: dict[str, Any], *, create_rooms: 
         if not isinstance(patch["floors"], list):
             raise ValueError("floors: expected a list")
         out["floors"] = copy.deepcopy(patch["floors"])
+    if patch.get("house_modes") is not None:  # the whole list, like groups
+        if not isinstance(patch["house_modes"], list):
+            raise ValueError("house_modes: expected a list")
+        out["house_modes"] = copy.deepcopy(patch["house_modes"])
     if patch.get("room_defaults") is not None:
         _known("room_defaults", patch["room_defaults"], INHERITABLE)
         _merge(out["room_defaults"], patch["room_defaults"])

@@ -3,6 +3,46 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.9.0 - 28 December 2026
+
+Voice control, and house modes you make yourself.
+
+- **Modes** tab: add, copy, change and delete house modes (Holiday, Pet Sitter and so on). A mode can start from the
+  normal schedule or from another mode. For the whole house, a floor, a group or a room it can follow the schedule,
+  hold one temperature type, or have its own times. It can ignore who is home.
+- Away, Holiday and Off are now ordinary modes you can change. Schedule is the normal week.
+- A mode can be turned on by a Home Assistant switch, when nobody is home, or by booking it in advance.
+  Tempera only flips a linked switch itself when it is Active.
+- Each mode says who may switch it.
+- **End time**: say when a mode finishes and rooms start early enough to be back on schedule by then. Presence
+  sensors are ignored while they warm and for two hours afterwards (Settings, Heating behaviour).
+- **Thermostats** for every room, group and floor, for dashboards and Google Home. Set a temperature and it holds
+  until the next scheduled change. Off means frost protection until you turn it back on.
+- **Buttons** to advance, boost or resume a room ("Hey Google, activate advance Lounge"), and one for each mode
+  ("activate Heating Holiday"). `select.tempera_heating_mode` shows and sets the mode.
+- New action `tempera.set_house_mode` with a mode and an end time or a number of days.
+- The "Holiday mode" switch under Settings has moved to the Holiday mode as its linked switch.
+- Voice assistants and automations are not limited by permissions. Room minimum and maximum temperatures
+  still apply, and people signed in to Home Assistant are held to their permissions.
+- In Observe these only change what Tempera would do, not your heating.
+
+## 0.8.0 - 28 December 2026
+
+Tempera now learns your rooms, on a new **Learning** tab.
+
+- It watches real warm-ups and cool-downs, including while another system is doing the heating, and learns
+  how long each room takes to warm at different outside temperatures, the delay before it starts, how far it
+  overshoots and how fast it cools. It never turns the heating on to learn.
+- Choose per room: Suggest (you press Apply) or Auto (small steps, at most about 10% a day). Undo and Relearn.
+- Apply, relearn or switch mode for a room, group, floor or the whole house.
+- "Learn from history" starts from what Home Assistant still remembers, usually about ten days.
+- Once applied, rooms start heating as late as they can and stop early when they will stay warm enough.
+- Rooms due to warm up at about the same time now start together, so the boiler runs fewer times.
+- A sunny forecast and a room's own free warmth are allowed for.
+- New heating style in Settings: Comfort first, Balanced or Save oil.
+- Warm-on-time score, a weekly oil comparison against your real boiler, and suggestions.
+- The Rooms screen says when a room will be ready and when heating will start.
+
 ## 0.7.0 - 28 December 2026
 
 - Every room now has its own device in Home Assistant, placed in the room's area, with its mode, target and a new "calling for heat" sensor.

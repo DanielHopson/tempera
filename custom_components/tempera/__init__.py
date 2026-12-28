@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant, ServiceCall
 
-PLATFORMS = ["sensor", "binary_sensor"]
+PLATFORMS = ["sensor", "binary_sensor", "climate", "button", "select", "datetime"]
 
 
 async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bool:
@@ -48,6 +48,7 @@ async def async_unload_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> boo
     if coord is not None:
         await coord.async_stop()
     if ok and not hass.data.get(DOMAIN):
+        hass.services.async_remove(DOMAIN, "set_house_mode")
         hass.services.async_remove(DOMAIN, "discover")
         hass.services.async_remove(DOMAIN, "import_config")
         hass.services.async_remove(DOMAIN, "get_config")
@@ -65,6 +66,7 @@ def _register_services(hass: "HomeAssistant", entry: "ConfigEntry") -> None:
     import voluptuous as vol
     from homeassistant.core import SupportsResponse
     from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers import config_validation as cv
     from homeassistant.helpers.service import async_register_admin_service
 
     from . import api
@@ -112,6 +114,25 @@ def _register_services(hass: "HomeAssistant", entry: "ConfigEntry") -> None:
         except (ValueError, PermissionError) as err:
             raise HomeAssistantError(f"Tempera: {err}") from err
 
+    async def _house(call: "ServiceCall") -> None:
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+
+        until = call.data.get("until")
+        if until is not None and until.tzinfo is None:
+            until = until.replace(tzinfo=dt_util.get_default_time_zone())
+        if until is None and call.data.get("days"):
+            until = dt_util.now() + timedelta(days=call.data["days"])
+        try:
+            await api.get_coordinator(hass).async_house_mode(call.data["mode"], until, who="an action")
+        except ValueError as err:
+            raise HomeAssistantError(f"Tempera: {err}") from err
+
+    async_register_admin_service(
+        hass, DOMAIN, "set_house_mode", _house,
+        schema=vol.Schema({vol.Required("mode"): cv.string, vol.Optional("until"): cv.datetime,
+                           vol.Optional("days"): vol.All(vol.Coerce(float), vol.Range(min=0, min_included=False))}))
     async_register_admin_service(hass, DOMAIN, "get_config", _get, supports_response=SupportsResponse.ONLY)
     async_register_admin_service(
         hass, DOMAIN, "update_config", _update, supports_response=SupportsResponse.OPTIONAL,

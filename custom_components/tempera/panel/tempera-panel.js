@@ -3,11 +3,11 @@
  * - <tempera-admin-panel> : schedule, groups and settings for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.7.0";
-import { Base } from "./tempera-base.js?v=0.7.0";
-import { activeType, advanceLabel, headed,
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.9.0";
+import { Base } from "./tempera-base.js?v=0.9.0";
+import { activeType, advanceLabel, headed, HOUSE_ACTIONS, houseControl, houseMessage,
   STYLE, addDays, cap, dayGraph, duration, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.7.0";
+} from "./tempera-lib.js?v=0.9.0";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
@@ -26,9 +26,9 @@ function roomStatus(r, now) {
   const heating = r.demand ? "Heating · " : "";
   if (r.boost_until) return `${heating}Boost until ${untilText(r.boost_until, now)}`;
   if (r.override_until) return `${heating}${r.advanced ? "Advanced" : "Your setting"} until ${untilText(r.override_until, now)}`;
-  const names = { window_open: "Window open", unoccupied: "Nobody home", holiday: "Holiday", trickle: "Keeping warm", cutout: "Warm enough outside", preheat: "Warming up", coast: "Easing off" };
-  const label = names[r.reason] || cap(r.type || "Set temperature");
-  return `${heating}${label}${r.next_change ? ` until ${untilText(r.next_change, now)}` : ""}`;
+  const names = { house_mode: "House mode", off: "Off", return: "Warming for your return", window_open: "Window open", unoccupied: "Nobody home", holiday: "Holiday", trickle: "Keeping warm", cutout: "Warm enough outside", preheat: "Warming up", coast: "Easing off" };
+  const label = (r.reason === "house_mode" && r.house_mode_name) || names[r.reason] || cap(r.type || "Set temperature");
+  return `${heating}${label}${r.next_change && !["holiday", "off", "return", "house_mode"].includes(r.reason) ? ` until ${untilText(r.next_change, now)}` : ""}`;
 }
 
 export function warnings(r) {
@@ -154,6 +154,10 @@ class TemperaHomePanel extends Base {
     if (!b || b.disabled) return;
     const { action, room, tab, by } = b.dataset;
     const r = this._room(room);
+    if (HOUSE_ACTIONS.includes(action)) {
+      const msg = houseMessage(b, this.shadowRoot);
+      return msg ? this._do(msg) : undefined;
+    }
     switch (action) {
       case "nav": return tab === "rooms" ? this._open("/tempera", "rooms") : this._go(`/tempera-admin/${tab}`);
       case "open": return this._open(`/tempera/room/${room}`, "room", room);
@@ -251,6 +255,7 @@ class TemperaHomePanel extends Base {
     return `
       <div class="banner">${observe ? "<b>Observe mode.</b> Tempera is watching only, not controlling your heating." : "Tempera is controlling the rooms marked Live."}</div>
       <div class="card between" style="flex-direction:row"><span>Boiler ${observe ? "would be" : "is"} <b>${h.boiler_would_fire ? "on" : "off"}</b></span>${observe ? actual : ""}</div>
+      <div class="card">${houseControl(h)}</div>
       ${h.suggestion ? `<div class="banner warn">${esc(h.suggestion)}</div>` : ""}
       <div class="between"><h2 style="margin:0;font-size:20px">${esc(now.toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" }))}</h2>
         <span class="muted">${h.outdoor == null ? "" : `Outside ${fmtSet(h.outdoor)}`}${h.context !== "home" ? ` · House ${esc(h.context)}` : ""}</span></div>
@@ -272,6 +277,7 @@ class TemperaHomePanel extends Base {
   }
 
   _held(r) {
+    if (r.off) return `<div class="hold between"><span>Turned off: frost protection only</span>${(r.can || []).includes("temporary") ? `<button class="link" data-action="resume" data-room="${esc(r.id)}">Turn on</button>` : ""}</div>`;
     if (r.boost_until) {
       return `<div class="hold between"><span>Boost until ${untilText(r.boost_until, this._now)}</span>${(r.can || []).includes("boost") ? `<button class="link" data-action="cancel" data-room="${esc(r.id)}">Cancel boost</button>` : ""}</div>`;
     }
@@ -285,7 +291,7 @@ class TemperaHomePanel extends Base {
     return `<div class="card">
       <div class="between">
         <div style="min-width:0;flex:1"><button class="name" data-action="open" data-room="${esc(r.id)}">${esc(r.name)} ›</button>
-          <div class="muted ${r.demand ? "hot" : ""}">${esc(roomStatus(r, this._now))}${this._state.hub.mode === "active" && !live ? " · watching only" : ""}</div></div>
+          <div class="muted ${r.demand ? "hot" : ""}">${esc(roomStatus(r, this._now))}${this._state.hub.mode === "active" && !live ? " · watching only" : ""}</div>${r.ready ? `<div class="muted">${esc(r.ready)}</div>` : ""}</div>
         <span class="big">${fmtTemp(r.current)}</span>${r.source ? `<span class="muted">${esc(r.source)}</span>` : ""}
         <div class="wrap" style="flex-wrap:nowrap;gap:4px">${this._nudgers(r)}</div>
       </div>

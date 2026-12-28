@@ -73,3 +73,28 @@ update_config:
         number:
           min: 0
           mode: box
+
+set_house_mode:
+  name: Set house mode
+  description: Switch the house to one of your modes, or back to the schedule.
+  fields:
+    mode:
+      name: Mode
+      required: true
+      example: Holiday
+      selector:
+        text:
+    until:
+      name: Back at
+      description: When the mode ends. Rooms are warm by this time.
+      selector:
+        datetime:
+    days:
+      name: Days
+      description: How long the mode lasts, instead of an end time.
+      selector:
+        number:
+          min: 0.5
+          max: 60
+          step: 0.5
+          mode: box

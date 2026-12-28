@@ -39,3 +39,21 @@ def make_get_forecast(hass: "HomeAssistant") -> Callable[[str], Awaitable[list[d
         return list(response[entity_id]["forecast"])
 
     return forecast
+
+
+def make_get_history(hass: "HomeAssistant"):
+    """Read-only: past states from the recorder, as {entity: [(time, state, attributes), ...]}."""
+
+    async def get_history(entity_ids: list[str], start, end) -> dict[str, list[tuple]]:
+        from homeassistant.components.recorder import get_instance, history
+        from homeassistant.util import dt as dt_util
+
+        states = await get_instance(hass).async_add_executor_job(
+            lambda: history.get_significant_states(
+                hass, start, end, entity_ids, significant_changes_only=False,
+                include_start_time_state=True, minimal_response=False, no_attributes=False,
+            ))
+        return {entity: [(dt_util.as_local(s.last_updated), s.state, dict(s.attributes)) for s in rows]
+                for entity, rows in states.items()}
+
+    return get_history

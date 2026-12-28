@@ -180,6 +180,9 @@ class HubParams:
     trickle_target: float = 18.0
     trickle_lead_minutes: float = 60.0
     trickle_hysteresis: float = 0.3
+    holiday_return_margin: float = 1.5  # warm-up time is multiplied by this for a return from holiday
+    holiday_return_max_hours: float = 12.0  # never start longer than this before the return
+    holiday_return_grace_minutes: float = 120.0  # ignore presence sensors this long after the return time
     preheat_cap_minutes: float = 150.0
     preheat_horizon_minutes: float = 180.0
     cold_outdoor_below: float = 3.0
@@ -191,6 +194,15 @@ class HubParams:
     forecast_skip_preheat_high: float | None = None
     # Which day's ranges a weekday bank holiday uses: "mon".."sun", or "own" for the bank_holiday list.
     bank_holiday_follows: str = "sun"
+    # How hard to chase savings: see HEATING_STYLES.
+    heating_style: str = "balanced"
+    # Rooms due to start warming within this many minutes of another join it. None: from the style.
+    team_window_minutes: float | None = None
+
+
+# style: (warm-up time multiplier, degrees a room may drop by stopping early, boiler teamwork minutes)
+HEATING_STYLES = {"comfort": (1.15, 0.1, 0.0), "balanced": (1.0, 0.3, 15.0), "save": (0.95, 0.5, 20.0)}
+MAX_EARLY_STOP_MIN = 90.0
 
 
 @dataclass(frozen=True)
@@ -246,6 +258,10 @@ class RoomConfig:
     stale_trv_after_min: float = 720.0
     quiet_warn_min: float = 1440.0  # flag a main sensor that has said nothing for this long
     default_on_percent: float = 10.0  # valve % used when no usable temperature is available
+    # Learned from real runs (engine/learning.py); "suggest" waits for Apply, "auto" moves a little each day.
+    learning: str = "suggest"  # off | suggest | auto
+    mpd_per_outdoor_deg: float | None = None  # warm-up time against outside temperature (replaces cold_multiplier)
+    cooling_rate: float | None = None  # share of the indoor-outdoor gap lost per hour; sets the early stop
 
 
 # ---------------------------------------------------------------- runtime
@@ -267,12 +283,19 @@ class RoomInputs:
     window_open: bool = False
     forecast_outdoor: float | None = None
     forecast_high: float | None = None
+    free_gain_per_hour: float = 0.0  # warming expected with no heating (sun), from what has been learned
+    ignore_presence: bool = False  # around a return from holiday, when nobody has been seen yet
+    return_to: str | float | None = None  # warm to this now, ready for the return
+    return_at: datetime | None = None
+    mode_name: str | None = None  # a house mode is deciding this room
+    house_mode: bool = False  # a house mode is on (whether or not it changes this room)
 
 
 @dataclass(frozen=True)
 class RoomState:
     mode: RoomMode | None = None
     demand: bool = False
+    off: bool = False  # turned off by a person; frost protection only until turned on again
     demand_since: datetime | None = None
     boost_until: datetime | None = None
     override_temp: float | None = None  # a temporary temperature chosen by a person
@@ -295,6 +318,7 @@ class RoomState:
         return {
             "mode": self.mode.value if self.mode else None,
             "demand": self.demand,
+            "off": self.off,
             "demand_since": dt(self.demand_since),
             "boost_until": dt(self.boost_until),
             "override_temp": self.override_temp,
@@ -319,6 +343,7 @@ class RoomState:
         return cls(
             mode=RoomMode(raw["mode"]) if raw.get("mode") else None,
             demand=raw.get("demand", False),
+            off=raw.get("off", False),
             demand_since=dt(raw.get("demand_since")),
             boost_until=dt(raw.get("boost_until")),
             override_temp=raw.get("override_temp"),
@@ -548,6 +573,36 @@ def _step_mode(target: str | float) -> RoomMode:
     return RoomMode(target) if target in STEP_LEVELS else RoomMode.SETPOINT
 
 
+def warm_up_minutes(cfg: RoomConfig, hub: HubParams, gap: float, outdoor: float) -> float:
+    """Minutes this room takes to warm by `gap` degrees with this weather outside."""
+    mult = hub.cold_multiplier if outdoor < hub.cold_outdoor_below else 1.0
+    mpd = cfg.minutes_per_degree
+    if cfg.mpd_per_outdoor_deg is not None:  # learned: the line already covers cold days
+        mult = 1.0
+        mpd = max(5.0, min(180.0, mpd + cfg.mpd_per_outdoor_deg * (outdoor - 7.0)))
+    mult *= HEATING_STYLES[hub.heating_style][0]
+    dead = cfg.dead_time_minutes * max(0.0, min(gap, 1.0))
+    return max(0.0, dead + gap * mpd * mult)
+
+
+def return_target(
+    cfg: RoomConfig, hub: HubParams, at: datetime, bank_holiday: bool, bank_holiday_next: bool,
+    bank_holiday_prev: bool = False,
+) -> str | float:
+    """What the schedule says at the moment of the return: a temperature type or a number."""
+    return timeline(cfg, hub, at, bank_holiday, bank_holiday_next, bank_holiday_prev)[0].target
+
+
+def return_lead_minutes(
+    cfg: RoomConfig, hub: HubParams, target: str | float, cur: float | None, outdoor: float,
+) -> float:
+    """How long before a return to start. A house left for days is cold right through, hence the margin."""
+    temp = _step_temp(cfg, hub, target, Context.HOME)
+    minutes = (hub.unknown_temp_lead_minutes if cur is None
+               else warm_up_minutes(cfg, hub, temp - cur, outdoor))
+    return min(hub.holiday_return_max_hours * 60.0, minutes * hub.holiday_return_margin)
+
+
 def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: RoomState, now: datetime) -> StepEval:
     ctx = inp.context
     cur_step, upcoming = timeline(cfg, hub, now, inp.bank_holiday_today, inp.bank_holiday_tomorrow,
@@ -578,10 +633,8 @@ def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: Room
             if cur is None:
                 lead = hub.unknown_temp_lead_minutes
             else:
-                mult = hub.cold_multiplier if lead_out < hub.cold_outdoor_below else 1.0
-                gap = n_temp - cur
-                warm_up = cfg.dead_time_minutes * max(0.0, min(gap, 1.0))
-                lead = max(0.0, min(hub.preheat_cap_minutes, warm_up + gap * cfg.minutes_per_degree * mult))
+                gain = inp.free_gain_per_hour * min(2.0, n_mins / 60.0)
+                lead = min(hub.preheat_cap_minutes, warm_up_minutes(cfg, hub, n_temp - cur - gain, lead_out))
             skip = (
                 hub.forecast_skip_preheat_high is not None
                 and inp.forecast_high is not None
@@ -591,12 +644,24 @@ def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: Room
             if pre:
                 eff_spec, eff, code = n_step.target, n_temp, "preheat"
         else:  # a drop: stop heating early and let the residual heat carry the room
-            coast = now.hour >= 12 and n_mins <= hub.coast_minutes and out >= hub.coast_outdoor_temp
+            if cfg.cooling_rate and cur is not None:  # stop as early as this room's heat loss allows
+                allowed_drop = HEATING_STYLES[hub.heating_style][1]
+                early = min(MAX_EARLY_STOP_MIN, allowed_drop * 60.0 / (cfg.cooling_rate * max(cur - out, 1.0)))
+                coast = n_mins <= early and cur >= target - 0.3
+            else:
+                coast = now.hour >= 12 and n_mins <= hub.coast_minutes and out >= hub.coast_outdoor_temp
             if coast:
                 eff_spec, eff, code = n_step.target, n_temp, "coast"
 
+    if inp.return_to is not None:  # nothing else counts: the aim is the temperature at the return
+        eff_spec, eff, code = inp.return_to, _step_temp(cfg, hub, inp.return_to, ctx), "return"
+        pre = coast = False
+
+    elif inp.mode_name is not None and code == "step":
+        code = "house_mode"
+
     mode = _step_mode(eff_spec)
-    ok = debounce_presence(cfg, inp, state, now).presence_held
+    ok = inp.ignore_presence or debounce_presence(cfg, inp, state, now).presence_held
     if cfg.stay_rule is not None and not stay_active(
             cfg.stay_rule, now, inp.workday, inp.bank_holiday_tomorrow, inp.bank_holiday_yesterday):
         ok = False
@@ -611,7 +676,8 @@ def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: Room
         if not cold_ok:
             eff, mode, code = eco_t, RoomMode.ECO, "cutout"
 
-    wanted = ok and cold_ok and not coast and ctx is not Context.HOLIDAY and eff > eco_t + 1e-9
+    wanted = (ok and cold_ok and not coast and (ctx is not Context.HOLIDAY or inp.house_mode)
+              and eff > eco_t + 1e-9 and not state.off)
     return StepEval(
         target=target,
         effective=eff,
@@ -633,6 +699,10 @@ def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: Room
 
 
 def _step_message(name: str, se: StepEval, out: float) -> str:
+    if se.code == "house_mode":
+        return f"{name}: house mode"
+    if se.code == "return":
+        return f"{name}: warming up ready for the return"
     if se.code == "preheat":
         return f"{name}: preheating, needs about {se.lead:.0f} min and the next step is in {se.next_mins:.0f} min"
     if se.code == "coast":
@@ -714,6 +784,10 @@ def decide(
         "window_on": w.window_on,
         "level": w.step.level,
         "minutes_to_edge": None if w.mins >= NO_EVENT else round(w.mins, 1),
+        "scheduled": w.comfort,
+        "rise_minutes": None if w.step.rise_mins >= NO_EVENT else round(w.step.rise_mins, 1),
+        "rise_lead_minutes": None if w.step.rise_mins >= NO_EVENT or w.step.rise_mins > w.mins + 1e-9
+        else round(w.lead),
         "lead_minutes": round(w.lead, 1),
     }
     out = inp.outdoor_temp
@@ -734,7 +808,7 @@ def decide(
     manual = state.override_temp is not None and state.override_until is not None
 
     trickle = False
-    if cfg.trickle_enabled and not manual and not w.wanted and not w.window_on and w.presence_ok and w.cold_ok:
+    if cfg.trickle_enabled and not manual and not state.off and not w.wanted and not w.window_on and w.presence_ok and w.cold_ok:
         lead_mins = w.step.rise_mins
         if inp.context is not Context.HOLIDAY and others_wanted and lead_mins <= hub.trickle_lead_minutes:
             if cur is not None and (
@@ -759,7 +833,10 @@ def decide(
         what = f"{kind} ({_fmt(step_setpoint)}°C)" if kind else f"{_fmt(step_setpoint)}°C"
         verb = "advanced to" if state.override_advance else "set to"
         msg = f"{cfg.name}: {verb} {what} until {state.override_until:%H:%M}"
-    elif inp.context is Context.HOLIDAY:
+    elif state.off:
+        mode, code = RoomMode.FROST, "off"
+        msg = f"{cfg.name}: turned off, frost protection"
+    elif inp.context is Context.HOLIDAY and not inp.house_mode:
         mode, code = RoomMode.ECO, "holiday"
         msg = f"{cfg.name}: holiday, eco"
     elif trickle:
@@ -769,6 +846,8 @@ def decide(
         mode, code = w.step.mode, w.step.code
         step_setpoint = w.step.effective
         msg = _step_message(cfg.name, w.step, out)
+        if code == "house_mode":
+            msg = f"{cfg.name}: {inp.mode_name}"
 
     # Setpoint
     if mode is RoomMode.TRICKLE:
@@ -888,6 +967,18 @@ def decide_house(
     """Two passes: work out who wants heat, then decide each room (trickle depends on the others)."""
     rooms = {rid: (cfg, inp, debounce_presence(cfg, inp, st, now)) for rid, (cfg, inp, st) in rooms.items()}
     first = {rid: evaluate_wanted(cfg, hub, inp, st, now) for rid, (cfg, inp, st) in rooms.items()}
+    window = hub.team_window_minutes
+    if window is None:
+        window = HEATING_STYLES[hub.heating_style][2]
+    if window > 0 and any(w.pre for w in first.values()):  # boiler teamwork: join a warm-up already starting
+        for rid, (cfg, inp, st) in list(rooms.items()):
+            w = first[rid]
+            se = w.step
+            if (not w.pre and se.next_target is not None and se.next_target > se.target
+                    and se.next_mins <= w.lead + window and w.lead > 0):
+                st = replace(st, preheat_latched=True)
+                rooms[rid] = (cfg, inp, st)
+                first[rid] = evaluate_wanted(cfg, hub, inp, st, now)
     out: dict[str, Decision] = {}
     for rid, (cfg, inp, st) in rooms.items():
         others = any(

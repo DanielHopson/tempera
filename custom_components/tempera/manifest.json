@@ -11,10 +11,13 @@
     "panel_custom",
     "websocket_api"
   ],
+  "after_dependencies": [
+    "recorder"
+  ],
   "documentation": "https://github.com/DanielHopson/tempera",
   "integration_type": "hub",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/DanielHopson/tempera/issues",
   "requirements": [],
-  "version": "0.7.0"
+  "version": "0.9.0"
 }

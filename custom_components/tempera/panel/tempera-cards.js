@@ -4,7 +4,7 @@
  * What may be changed, and within which limits, is enforced by the backend; this file only draws.
  */
 
-import { GROUP_BY, headed, typeColour } from "./tempera-lib.js?v=0.7.0";
+import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, typeColour } from "./tempera-lib.js?v=0.9.0";
 
 export const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -438,6 +438,11 @@ export class TemperaHouseCard extends TemperaOverviewCard {
     const b = e.target.closest("[data-action]");
     if (!b || b.disabled) return;
     const { action, room, by, mode } = b.dataset;
+    if (HOUSE_ACTIONS.includes(action)) {
+      const msg = houseMessage(b, this.shadowRoot);
+      if (msg) this._send(msg);
+      return;
+    }
     const r = this.state?.rooms.find((x) => x.id === room);
     if (!r) return;
     clearTimeout(this.sending[room]);
@@ -478,7 +483,7 @@ export class TemperaHouseCard extends TemperaOverviewCard {
   _houseRoom(r) {
     const id = `data-room="${esc(r.id)}"`;
     const can = (r.can || []).includes("temporary");
-    const until = r.boost_until ? `Boost until ${clock(r.boost_until)}`
+    const until = r.off ? "Turned off" : r.boost_until ? `Boost until ${clock(r.boost_until)}`
       : r.override_until ? `${r.advanced ? "Advanced" : "Set"} to ${deg(r.override_temp)} until ${clock(r.override_until)}`
       : `Next: ${nextChange(r.plan, this._now())}`;
     const value = this._value(r);
@@ -489,7 +494,7 @@ export class TemperaHouseCard extends TemperaOverviewCard {
         ${(r.types || []).map((t) => `<button class="btn ${activeType(r) === t.name ? "" : "secondary"}" data-action="type" data-mode="${esc(t.name)}" ${id} aria-pressed="${activeType(r) === t.name}">${esc(cap(t.name))}</button>`).join("")}
       </div><div class="line">
         ${advanceLabel(r) ? `<button class="btn secondary" data-action="advance" ${id}>${esc(advanceLabel(r))}</button>` : ""}
-        <button class="btn secondary" data-action="resume" ${id} ${r.override_until || r.boost_until ? "" : "disabled"}>Return to schedule</button>
+        <button class="btn secondary" data-action="resume" ${id} ${r.override_until || r.boost_until || r.off ? "" : "disabled"}>${r.off ? "Turn on" : "Return to schedule"}</button>
       </div>`;
     return `<div class="room">
       <div class="title"><span class="name">${esc(r.name)}</span><span class="now">${deg(r.current)}</span></div>
@@ -506,7 +511,7 @@ export class TemperaHouseCard extends TemperaOverviewCard {
     else if (!this.state) body = `<div class="muted">Loading…</div>`;
     else {
       const rooms = this._rooms();
-      body = `${this.config.show_house === false ? "" : this._boiler()}
+      body = `${this.config.show_house === false ? "" : this._boiler() + houseControl(this.state.hub)}
         ${this.state.hub.mode === "active" ? "" : `<div class="muted">Watching only: these buttons do not change the heating yet.</div>`}
         ${rooms.some((r) => (r.can || []).includes("temporary")) ? "" : `<div class="muted">This login cannot change temperatures.</div>`}
         <div class="rooms">${this._headed(rooms).map((h) => headings(h) + this._houseRoom(h.room)).join("")}</div>`;

@@ -19,10 +19,12 @@ from .engine.driver import TrvDriverState, TrvLive, apply_calls, plan_trv
 from .engine.events import EventLog
 from .engine.guard import WriteGuard
 from .engine.history import History
+from .engine.house import HouseState, advance, book, cancel_booking, set_mode
 from .engine.layout import arrange, floor_members
 from .engine.predict import day_plan, learn_cooling, plan_at, predict, spans
 from .engine.health import HealthState, RoomReading, TrvReading, check_house
 from .engine.models import Event, EventKind, Mode
+from .engine.modes import SCHEDULE, apply as apply_mode, effective, room_setting
 from .engine.permissions import MAX_OVERRIDE_MINUTES, allowed, check_temp, default_permissions, edit_room
 from .engine.rollups import Rollups, estimate_litres
 from .engine.room import (
@@ -38,11 +40,14 @@ from .engine.room import (
     start_override,
     clear_override,
     next_setting,
+    return_lead_minutes,
+    return_target,
 )
 from .engine.slope import SlopeTracker
 from .engine.sources import Offsets, Reading, Sensor, choose
 from .engine.watchdog import RoomWatch, check_boiler, check_room
-from .ha_services import make_check_workday, make_do_call, make_get_forecast
+from .ha_services import make_check_workday, make_do_call, make_get_forecast, make_get_history
+from .learn import LearningMixin
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -57,7 +62,7 @@ FORECAST_EVERY = timedelta(hours=1)
 UNAVAILABLE = ("unknown", "unavailable", None)
 
 
-class TemperaCoordinator:
+class TemperaCoordinator(LearningMixin):
     def __init__(self, hass: "HomeAssistant", storage: "TemperaStorage") -> None:
         self.hass = hass
         self.storage = storage
@@ -74,8 +79,15 @@ class TemperaCoordinator:
             rid: RoomState.from_dict(raw) for rid, raw in runtime.get("rooms", {}).items() if rid in self.config.rooms
         }
         self.boiler_state = BoilerState.from_dict(runtime.get("boiler", {}))
+        self.house = HouseState.from_dict(runtime.get("house", {}))
+        self.mode_id = self.house.mode  # what is in force, including a mode started because nobody is home
+        self._room_cfg: dict[str, Any] = {}  # each room's settings with the house mode applied
+        self._switch_seen: dict[str, bool] = dict(runtime.get("switches", {}))
+        self._switch_pending: dict[str, tuple[bool, Any]] = {}
         self.watch: dict[str, RoomWatch] = {rid: RoomWatch.from_dict(raw) for rid, raw in runtime.get("watch", {}).items() if rid in self.config.rooms}
         self.health = HealthState.from_dict(runtime.get("health", {}))
+        self._init_learning()
+        self._get_history = make_get_history(hass)
         self._boiler_stall = bool(runtime.get("boiler_stall", False))
         # Rooms whose valves are keeping a path open for the boiler; kept open until it is off.
         self._path = set(self.boiler_state.on_sources) - {EXTERNAL_START}
@@ -103,6 +115,7 @@ class TemperaCoordinator:
         self._unsub: list[Callable[[], None]] = []
         self._last_save = None
         self._dirty = False
+        self._do_switch = make_do_call(hass)
         self.guard = WriteGuard(
             make_do_call(hass),
             self.events,
@@ -147,7 +160,7 @@ class TemperaCoordinator:
 
     def _watched_entities(self) -> set[str]:
         h = self.config.hub
-        ids = {e for e in (h.outdoor_entity, h.workday_entity, h.long_absence_entity, h.anyone_home_entity, h.holiday_entity, self.config.boiler.switch_entity) if e}
+        ids = {e for e in (h.outdoor_entity, h.workday_entity, h.long_absence_entity, h.anyone_home_entity, self.config.boiler.switch_entity, *(m.get("entity") for m in self.config.house_modes)) if e}
         for cfg, b in self.config.rooms.values():
             ids.update(b.temp_entities)
             ids.update(b.temp_extra)
@@ -259,14 +272,12 @@ class TemperaCoordinator:
 
         self.outdoor = outdoor
         await self._load_forecast(now)
+        forecast_outdoor, forecast_high = self._forecast_ahead(now)
         workday = self._is_on(hub.workday_entity, True)
         long_absence = self._is_on(hub.long_absence_entity, False)
-        if self._is_on(hub.holiday_entity, False):
-            context = Context.HOLIDAY
-        elif hub.anyone_home_entity and not self._is_on(hub.anyone_home_entity, True):
-            context = Context.AWAY
-        else:
-            context = Context.HOME
+        self._house_tick(now)
+        mode = effective(cfg.house_modes, self.mode_id)
+        floors = {r: zone_id for kind, zone_id, _name, rids in self.zones() if kind == "floor" for r in rids}
 
         bh_today = not workday and now.weekday() < 5
         bh_tomorrow = await self._bank_holiday(now.date() + timedelta(days=1))
@@ -285,7 +296,7 @@ class TemperaCoordinator:
             inp = RoomInputs(
                 current_temp=cur,
                 outdoor_temp=outdoor,
-                context=context,
+                context=Context.HOME,
                 presence=presence,
                 workday=workday,
                 bank_holiday_today=bh_today,
@@ -294,9 +305,14 @@ class TemperaCoordinator:
                 long_absence=long_absence,
                 slope_per_hour=tracker.slope_per_hour(),
                 sensor_note=reading.note,
+                forecast_outdoor=forecast_outdoor,
+                forecast_high=forecast_high,
+                free_gain_per_hour=self._free_gain(rid, rcfg, now),
                 window_open=any(self._is_on(w, False) for w in b.window_entities),
             )
-            rooms[rid] = (rcfg, inp, self.room_states.get(rid, RoomState()))
+            used, inp = await self._in_mode(mode, rid, rcfg, b.group, floors.get(rid), inp, now)
+            self._room_cfg[rid] = used
+            rooms[rid] = (used, inp, self.room_states.get(rid, RoomState()))
 
         self.decisions = decide_house(rooms, cfg.params, now) if rooms else {}
         new_events: list[Event] = []
@@ -374,13 +390,132 @@ class TemperaCoordinator:
             await self._boiler_command("off", False, now)
 
         await self._drive_trvs(now)
+        await self._sync_switches(now)
+        self._observe_learning(now, outdoor, rooms)
         self.history.add(now, outdoor, {rid: (rooms[rid][1].current_temp, d.setpoint, d.demand)
                                         for rid, d in self.decisions.items()})
         self._suggest(now)
+        await self._auto_apply(now)
         self.last_refresh = now
         self._dirty = True
         await self._save()
         self._notify()
+
+    # ------------------------------------------------------------ the house mode
+
+    def _modes_by_id(self) -> dict[str, dict]:
+        return {m["id"]: m for m in self.config.house_modes}
+
+    def mode_name(self, mode_id: str) -> str:
+        return self._modes_by_id().get(mode_id, {}).get("name", "Schedule")
+
+    def _change_house(self, new: HouseState) -> None:
+        """A different mode drops temporary temperatures and boosts, so it applies to every room."""
+        if new.mode != self.house.mode:
+            for rid, state in list(self.room_states.items()):
+                self.room_states[rid] = replace(clear_override(state), boost_until=None, preheat_latched=False)
+        self.house = new
+
+    def _house_tick(self, now) -> None:
+        """End times, bookings, linked switches, and the mode that follows from nobody being home."""
+        cfg, known = self.config, self._modes_by_id()
+        if self.house.mode != SCHEDULE and self.house.mode not in known:  # deleted while it was on
+            self._change_house(HouseState(bookings=self.house.bookings))
+        if any(b.mode not in known for b in self.house.bookings):
+            self.house = replace(self.house, bookings=tuple(b for b in self.house.bookings if b.mode in known))
+        before = self.house.mode
+        self._change_house(advance(self.house, now, cfg.params.holiday_return_grace_minutes))
+        if self.house.mode != before:
+            self._log(Event(now, EventKind.DECISION, f"House: {self.mode_name(self.house.mode)} "
+                            f"{'has started as booked' if self.house.mode != SCHEDULE else 'is back'}", None, "house", {}))
+
+        for m in cfg.house_modes:  # a linked switch that someone turned on or off
+            entity = m.get("entity")
+            st = self._state(entity)
+            if st is None or st.state in UNAVAILABLE:
+                continue
+            on = st.state == "on"
+            pending = self._switch_pending.get(entity)
+            if pending:
+                if on != pending[0] and now - pending[1] < timedelta(minutes=2):
+                    continue  # still waiting for our own change to show
+                del self._switch_pending[entity]
+            last = self._switch_seen.get(entity)
+            self._switch_seen[entity] = on
+            if on and last is not True and self.house.mode != m["id"]:
+                self._change_house(set_mode(self.house, m["id"], None, now))
+                self._log(Event(now, EventKind.DECISION, f"House: {m['name']} turned on by {entity}", None, "house", {}))
+            elif not on and last is True and self.house.mode == m["id"]:
+                self._change_house(set_mode(self.house, SCHEDULE, None, now))
+                self._log(Event(now, EventKind.DECISION, f"House: {m['name']} turned off by {entity}", None, "house", {}))
+
+        self.mode_id = self.house.mode
+        anyone = cfg.hub.anyone_home_entity
+        if (self.mode_id == SCHEDULE and self.house.returned is None and anyone
+                and not self._is_on(anyone, True)):
+            self.mode_id = next((m["id"] for m in cfg.house_modes if m.get("nobody_home")), SCHEDULE)
+
+    async def _sync_switches(self, now) -> None:
+        """Keep linked switches in step. Only when Active: a switch may drive other things in the house."""
+        if self.config.hub.mode != "active":
+            return
+        for m in self.config.house_modes:
+            entity = m.get("entity")
+            if not entity or entity.startswith("binary_sensor."):
+                continue
+            st = self._state(entity)
+            want = m["id"] == self.mode_id
+            if st is None or st.state in UNAVAILABLE or (st.state == "on") == want or entity in self._switch_pending:
+                continue
+            self._switch_pending[entity] = (want, now)
+            self._switch_seen[entity] = want
+            try:
+                await self._do_switch("homeassistant", "turn_on" if want else "turn_off", {"entity_id": entity})
+            except Exception as err:
+                self._log_once("switch", Event(now, EventKind.ERROR, f"Could not set {entity}: {err}", None, "house", {}))
+
+    async def _in_mode(self, mode, rid: str, rcfg, group, floor, inp: RoomInputs, now):
+        """The room's settings and inputs with the house mode applied, including getting ready for its end."""
+        house, params = self.house, self.config.params
+        if house.returned is not None and mode is None:  # just back: do not wait to be seen
+            return rcfg, replace(inp, ignore_presence=True, long_absence=False)
+        if mode is None:
+            return rcfg, inp
+        setting = room_setting(mode, rid, group, floor)
+        inside = replace(inp, context=mode.context, ignore_presence=mode.ignore_presence, house_mode=True,
+                         mode_name=mode.name if setting else None)
+        ready = self._modes_by_id()[mode.id].get("ready_for_end", True)
+        if house.until is None or not ready or (setting is None and mode.context is Context.HOME):
+            return apply_mode(rcfg, setting), inside
+        day, one = house.until.date(), timedelta(days=1)
+        target = return_target(rcfg, params, house.until, await self._bank_holiday(day),
+                               await self._bank_holiday(day + one), await self._bank_holiday(day - one))
+        if rid not in house.warming:
+            lead = return_lead_minutes(rcfg, params, target, inp.current_temp, inp.outdoor_temp)
+            if now < house.until - timedelta(minutes=lead):
+                return apply_mode(rcfg, setting), inside
+            self.house = replace(self.house, warming=(*self.house.warming, rid))
+            self._log(Event(now, EventKind.DECISION,
+                            f"{rcfg.name}: starting to warm for the end of {mode.name} at {house.until:%a %H:%M}",
+                            rid, "return", {"lead_minutes": round(lead)}))
+        return rcfg, replace(inp, ignore_presence=True, long_absence=False, return_to=target, return_at=house.until)
+
+    def room_config(self, rid: str):
+        """The room's settings as they apply right now (with any house mode)."""
+        return self._room_cfg.get(rid) or self.config.rooms[rid][0]
+
+    def may_mode(self, user_id: str | None, is_admin: bool, mode_id: str) -> bool:
+        """Who may switch a mode on; leaving a mode needs the same as starting it."""
+        if is_admin or (user_id is not None and user_id in self.storage.config.get("admin_users", [])):
+            return True
+        if mode_id == SCHEDULE:
+            mode_id = self.mode_id
+            if mode_id == SCHEDULE:
+                return True
+        who = self._modes_by_id().get(mode_id, {}).get("who", "admins")
+        if who == "rooms":  # anyone who may set a temporary temperature in every room
+            return all("temporary" in self.can(user_id, is_admin, rid) for rid in self.config.rooms)
+        return who == "everyone" or (isinstance(who, list) and user_id in who)
 
     async def _load_forecast(self, now) -> None:
         """Hourly forecast for the graphs. Reading only, and never used to drive the heating."""
@@ -408,7 +543,7 @@ class TemperaCoordinator:
     # ------------------------------------------------------------ graphs
 
     async def _plan(self, rid: str, day: date) -> list[list]:
-        rcfg, _b = self.config.rooms[rid]
+        rcfg = self.room_config(rid) if day >= self._now().date() else self.config.rooms[rid][0]
         one = timedelta(days=1)
         return day_plan(rcfg, self.config.params, day, await self._bank_holiday(day),
                         await self._bank_holiday(day - one), await self._bank_holiday(day + one))
@@ -531,11 +666,11 @@ class TemperaCoordinator:
         return bh(today), bh(today + one), bh(today - one)
 
     def advance_setting(self, rid: str, now):
-        rcfg = self.config.rooms[rid][0]
+        rcfg = self.room_config(rid)
         return next_setting(rcfg, self.config.params, now, *self._bank_holidays(now))
 
     def next_change(self, rid: str, now) -> float | None:
-        rcfg = self.config.rooms[rid][0]
+        rcfg = self.room_config(rid)
         return minutes_to_next_change(rcfg, self.config.params, now, *self._bank_holidays(now))
 
     def _check_health(self, now, rooms) -> list[Event]:
@@ -666,9 +801,12 @@ class TemperaCoordinator:
         if not force and (not self._dirty or (self._last_save and now - self._last_save < SAVE_EVERY)):
             return
         self.events.prune(now)
+        await self.async_save_learning()
         self.storage.config["runtime"] = {
             "rooms": {rid: s.to_dict() for rid, s in self.room_states.items()},
             "boiler": self.boiler_state.to_dict(),
+            "house": self.house.to_dict(),
+            "switches": self._switch_seen,
             "watch": {rid: w.to_dict() for rid, w in self.watch.items()},
             "health": self.health.to_dict(),
             "offsets": self.offsets.data,
@@ -740,7 +878,7 @@ class TemperaCoordinator:
                 raise ValueError(f"there is no temperature type called {mode!r}")
             temperature = resolve_temp(rcfg, self.config.params, mode, Context.HOME)
         if temperature is None:
-            self.room_states[room_id] = clear_override(state)
+            self.room_states[room_id] = replace(clear_override(state), off=False)
             msg = f"{rcfg.name}: {who} returned to the schedule"
         else:
             temp = check_temp(rcfg, temperature)
@@ -752,7 +890,59 @@ class TemperaCoordinator:
             self.room_states[room_id] = start_override(state, temp, minutes, now, mode)
             what = f"{mode} ({temp:g}°C)" if mode else f"{temp:g}°C"
             msg = f"{rcfg.name}: {who} set {what} for {minutes:.0f} min"
-        self._log(Event(now, EventKind.DECISION, msg, room_id, "manual", {}))
+        shown = self.decisions.get(room_id)
+        delta = {"delta": round(temp - shown.setpoint, 1)} if temperature is not None and shown else {}
+        self._log(Event(now, EventKind.DECISION, msg, room_id, "manual", delta))
+        await self.async_refresh()
+
+    async def async_house_mode(self, mode: str, until=None, who: str = "a card") -> None:
+        """Switch the house to a mode (by id or name), optionally until a time, or back to the schedule."""
+        now = self._now()
+        mode_id = self.find_mode(mode)
+        new = set_mode(self.house, mode_id, until, now)
+        self._change_house(new)
+        if mode_id == SCHEDULE:
+            for rid, state in list(self.room_states.items()):
+                self.room_states[rid] = replace(state, off=False)
+        back = f" until {until:%a %d %b %H:%M}" if until else ""
+        self._log(Event(now, EventKind.DECISION, f"House: {who} set {self.mode_name(mode_id)}{back}", None, "house", {}))
+        await self.async_refresh()
+        await self._save(force=True)
+
+    def find_mode(self, mode: str) -> str:
+        wanted = str(mode).strip().lower()
+        if wanted == SCHEDULE:
+            return SCHEDULE
+        for m in self.config.house_modes:
+            if wanted in (m["id"].lower(), m["name"].lower()):
+                return m["id"]
+        raise ValueError(f"there is no mode called {mode!r}")
+
+    async def async_book_mode(self, mode: str, start, end, who: str = "a card") -> None:
+        now = self._now()
+        mode_id = self.find_mode(mode)
+        self.house = book(self.house, mode_id, start, end, now)
+        self._log(Event(now, EventKind.DECISION,
+                        f"House: {who} booked {self.mode_name(mode_id)} from {start:%a %d %b %H:%M} to "
+                        f"{end:%a %d %b %H:%M}", None, "house", {}))
+        await self.async_refresh()
+        await self._save(force=True)
+
+    async def async_cancel_booking(self, booking_id: str, who: str = "a card") -> None:
+        self.house = cancel_booking(self.house, booking_id)
+        self._log(Event(self._now(), EventKind.DECISION, f"House: {who} cancelled a booking", None, "house", {}))
+        await self._save(force=True)
+        self._notify()
+
+    async def async_room_off(self, room_ids: list[str], off: bool, who: str = "a card") -> None:
+        """Turn rooms off (frost protection) until turned on again."""
+        now = self._now()
+        for rid in room_ids:
+            name = self.config.rooms[rid][0].name  # KeyError for an unknown room
+            state = self.room_states.get(rid, RoomState())
+            self.room_states[rid] = replace(clear_override(state), boost_until=None, off=off)
+            self._log(Event(now, EventKind.DECISION, f"{name}: {who} turned it {'off' if off else 'on'}",
+                            rid, "manual", {}))
         await self.async_refresh()
 
     async def async_advance(self, room_id: str, who: str = "a card") -> None:
@@ -795,7 +985,8 @@ class TemperaCoordinator:
         await self.async_refresh()
 
     def _card_room(self, rid: str, now, user_id: str | None, is_admin: bool) -> dict[str, Any]:
-        rcfg, _b = self.config.rooms[rid]
+        _original, _b = self.config.rooms[rid]
+        rcfg = self.room_config(rid)
         hub = self.config.params
         st = self.room_states.get(rid)
         can = self.can(user_id, is_admin, rid)
@@ -823,6 +1014,7 @@ class TemperaCoordinator:
             "comfort": temp("comfort"),
             "eco": temp("eco"),
             "plan": [[s.start, temp(s.target)] for s in day_steps(rcfg, hub, now.date(), bank_holiday)],
+            "off": bool(st and st.off),
             "override_temp": st.override_temp if st else None,
             "override_until": st.override_until.isoformat() if st and st.override_until else None,
             "override_mode": st.override_mode if st else None,
@@ -833,8 +1025,8 @@ class TemperaCoordinator:
         out["advance_to"] = None if upcoming is None else {
             "name": upcoming[0] if isinstance(upcoming[0], str) else None, "temp": temp(upcoming[0])}
         if "times" in can:
-            out["ranges"] = ranges_to_dict(rcfg.ranges)
-            out["own_bank_holiday"] = (rcfg.bank_holiday_follows or hub.bank_holiday_follows) == "own"
+            out["ranges"] = ranges_to_dict(_original.ranges)  # the times being edited are the normal ones
+            out["own_bank_holiday"] = (_original.bank_holiday_follows or hub.bank_holiday_follows) == "own"
         return out
 
     def boiler_runs(self, now) -> list[tuple[int, int]]:
@@ -854,6 +1046,7 @@ class TemperaCoordinator:
                 {
                     **self._card_room(rid, now, user_id, is_admin),
                     "level": d.numbers.get("level") if d else None,
+                    "ready": self.ready_line(rid, now),
                     "id": rid,
                     "name": rcfg.name,
                     "room_mode": b.mode,
@@ -864,6 +1057,7 @@ class TemperaCoordinator:
                     "demand": d.demand if d else False,
                     "valve_pct": round(d.valve_pct, 1) if d else None,
                     "reason": d.reason if d else None,
+                    "house_mode_name": self.mode_name(self.mode_id),
                     "message": d.message if d else None,
                     "boost_until": st.boost_until.isoformat() if st and st.boost_until else None,
                     "safety": "; ".join(
@@ -886,6 +1080,13 @@ class TemperaCoordinator:
                 "boiler_runs": self.boiler_runs(now),
                 "suggestion": self.last_suggestion,
                 "boost_minutes": self.config.params.boost_hold_minutes,
+                "house_mode": self.mode_id,
+                "house_mode_name": self.mode_name(self.mode_id),
+                "mode_until": self.house.until.isoformat() if self.house.until else None,
+                "house_modes": [{"id": SCHEDULE, "name": "Schedule", "can": self.may_mode(user_id, is_admin, SCHEDULE)},
+                                *({"id": m["id"], "name": m["name"], "can": self.may_mode(user_id, is_admin, m["id"])}
+                                  for m in self.config.house_modes)],
+                "bookings": [{**b.to_dict(), "name": self.mode_name(b.mode)} for b in self.house.bookings],
                 "today": day.to_dict() if day else None,
                 "litres_today": self.litres_today(),
                 "outdoor": self.outdoor,

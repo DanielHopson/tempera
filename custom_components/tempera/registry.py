@@ -131,7 +131,7 @@ def remove_stale(hass: "HomeAssistant", entry_id: str, coord) -> None:
     from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
 
-    keys, devices = expected(coord.config.rooms, coord.zones())
+    keys, devices = expected(coord.config.rooms, coord.zones(), coord.config.house_modes)
     entities = er.async_get(hass)
     for item in er.async_entries_for_config_entry(entities, entry_id):
         if item.unique_id.removeprefix(f"{DOMAIN}_") not in keys:
