@@ -368,6 +368,10 @@ export function setEveryone(perms, roomIds, roomId, component, on) {
 // ------------------------------------------------------------------ formatting and graphs
 
 export const fmtTemp = (v) => (v == null ? "–" : `${Number(v).toFixed(1)}°`);
+export const advanceLabel = (r) => (r.advanced ? "Cancel advance"
+  : r.advance_to ? `Advance to ${r.advance_to.name ? cap(r.advance_to.name) : `${Math.round(r.advance_to.temp * 10) / 10}°`}` : null);
+/** The type in force: the one a person chose, else the scheduled one when nothing overrides it. */
+export const activeType = (r) => (r.override_until ? r.override_mode : r.boost_until ? null : r.type);
 export const fmtSet = (v) => (v == null ? "–" : `${Math.round(v * 10) / 10}°`);
 export const fmtTime = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
 export const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "");

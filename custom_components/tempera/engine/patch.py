@@ -101,7 +101,7 @@ def _check_room(rid: str, patch: dict, current: dict, allowed: set, modes: set) 
 
 def apply_patch(config: dict[str, Any], patch: dict[str, Any], *, create_rooms: bool = False) -> dict[str, Any]:
     """A new config dict with the patch applied and validated. Raises ValueError."""
-    _known("patch", patch, (*SECTIONS, "room_defaults", "groups", "rooms", "remove_rooms"))
+    _known("patch", patch, (*SECTIONS, "room_defaults", "groups", "floors", "rooms", "remove_rooms"))
     parsed = config_from_dict(config)
     current = config_to_dict(parsed)
     out = copy.deepcopy(current)
@@ -115,6 +115,10 @@ def apply_patch(config: dict[str, Any], patch: dict[str, Any], *, create_rooms: 
         for room in out["rooms"]:  # a deleted group lets its rooms go
             if room.get("group") not in kept:
                 room.pop("group", None)
+    if patch.get("floors") is not None:
+        if not isinstance(patch["floors"], list):
+            raise ValueError("floors: expected a list")
+        out["floors"] = copy.deepcopy(patch["floors"])
     if patch.get("room_defaults") is not None:
         _known("room_defaults", patch["room_defaults"], INHERITABLE)
         _merge(out["room_defaults"], patch["room_defaults"])

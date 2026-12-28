@@ -76,6 +76,7 @@ def async_register(hass: "HomeAssistant") -> None:
         vol.Required("type"): "tempera/set_temperature", vol.Required("room_id"): str,
         vol.Required("temperature"): vol.Any(None, vol.Coerce(float)), vol.Optional("minutes", default=60): vol.Coerce(float),
         vol.Optional("until_next", default=False): bool,
+        vol.Optional("mode"): str,
     })
     @websocket_api.async_response
     async def ws_set_temperature(hass_, connection, msg):
@@ -84,7 +85,20 @@ def async_register(hass: "HomeAssistant") -> None:
             return
         try:
             await coord.async_set_temperature(msg["room_id"], msg["temperature"], msg["minutes"], connection.user.name or "a card",
-                                              msg["until_next"])
+                                              msg["until_next"], msg.get("mode"))
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid", str(err))
+            return
+        connection.send_result(msg["id"], _view(coord, connection))
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/advance", vol.Required("room_id"): str})
+    @websocket_api.async_response
+    async def ws_advance(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if not (coord and _may(coord, connection, msg, "temporary")):
+            return
+        try:
+            await coord.async_advance(msg["room_id"], connection.user.name or "a card")
         except ValueError as err:
             connection.send_error(msg["id"], "invalid", str(err))
             return
@@ -176,6 +190,7 @@ def async_register(hass: "HomeAssistant") -> None:
             connection.send_result(msg["id"], {
                 "config": config_to_dict(coord.config),
                 "rev": coord.storage.config.get("rev", 0),
+                "layout": dict(zip(("ha_floors", "area_floor"), coord.floor_source())),
                 "admin_users": coord.storage.config.get("admin_users", []),
                 "builtin": builtin_room(),
                 "shared": {k: list(v) for k, v in SHARED.items()},
@@ -252,6 +267,6 @@ def async_register(hass: "HomeAssistant") -> None:
             await coord.storage.async_save_config()
             connection.send_result(msg["id"], {"saved": True})
 
-    for cmd in (ws_state, ws_boost, ws_get_config, ws_save_config, ws_discover, ws_events, ws_rollups, ws_users, ws_set_admin_users,
+    for cmd in (ws_state, ws_boost, ws_advance, ws_get_config, ws_save_config, ws_discover, ws_events, ws_rollups, ws_users, ws_set_admin_users,
                 ws_set_temperature, ws_edit_room, ws_get_permissions, ws_set_permissions, ws_day, ws_skip):
         websocket_api.async_register_command(hass, cmd)

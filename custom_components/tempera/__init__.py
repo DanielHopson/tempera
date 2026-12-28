@@ -19,11 +19,13 @@ PLATFORMS = ["sensor", "binary_sensor"]
 async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bool:
     """Load storage and start the coordinator. New installs are in Observe mode and write nothing."""
     from .coordinator import TemperaCoordinator
+    from .registry import floor_layout
     from .storage import TemperaStorage
 
     storage = TemperaStorage(hass)
     await storage.async_load()
     coord = TemperaCoordinator(hass, storage)
+    coord.floor_source = lambda: floor_layout(hass)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coord
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await coord.async_start()

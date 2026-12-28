@@ -3,11 +3,11 @@
  * - <tempera-admin-panel> : schedule, groups and settings for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.3.0";
-import { Base } from "./tempera-base.js?v=0.3.0";
-import {
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.4.0";
+import { Base } from "./tempera-base.js?v=0.4.0";
+import { activeType, advanceLabel,
   STYLE, addDays, cap, dayGraph, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.3.0";
+} from "./tempera-lib.js?v=0.4.0";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
@@ -21,10 +21,13 @@ export function untilText(iso, now) {
 }
 
 /** What a room is doing, in a few words. */
-export function roomStatus(r, now) {
+export const floorHeading = (rooms, i) => (rooms.some((r) => r.floor) && (!i || rooms[i - 1].floor !== rooms[i].floor)
+  ? `<h2 style="margin:8px 0 0">${esc(rooms[i].floor || "Other")}</h2>` : "");
+
+function roomStatus(r, now) {
   const heating = r.demand ? "Heating · " : "";
   if (r.boost_until) return `${heating}Boost until ${untilText(r.boost_until, now)}`;
-  if (r.override_until) return `${heating}Your setting until ${untilText(r.override_until, now)}`;
+  if (r.override_until) return `${heating}${r.advanced ? "Advanced" : "Your setting"} until ${untilText(r.override_until, now)}`;
   const names = { window_open: "Window open", unoccupied: "Nobody home", holiday: "Holiday", trickle: "Keeping warm", cutout: "Warm enough outside", preheat: "Warming up", coast: "Easing off" };
   const label = names[r.reason] || cap(r.type || "Set temperature");
   return `${heating}${label}${r.next_change ? ` until ${untilText(r.next_change, now)}` : ""}`;
@@ -158,6 +161,15 @@ class TemperaHomePanel extends Base {
       case "open": return this._open(`/tempera/room/${room}`, "room", room);
       case "nudge": return this._nudge(r, Number(by));
       case "resume": delete this.pending[room]; return this._do({ type: "tempera/set_temperature", room_id: room, temperature: null });
+      case "type": {
+        clearTimeout(this.timers[room]);
+        delete this.pending[room];
+        return this._do({ ...this._holdMessage(room, null), mode: b.dataset.mode });
+      }
+      case "advance":
+        clearTimeout(this.timers[room]);
+        delete this.pending[room];
+        return this._do({ type: "tempera/advance", room_id: room });
       case "boost": return this._do({ type: "tempera/boost", room_id: room, cancel: false });
       case "cancel": return this._do({ type: "tempera/boost", room_id: room, cancel: true });
       case "skip": {
@@ -197,7 +209,10 @@ class TemperaHomePanel extends Base {
       const r = this._room(this.roomId);
       el.blur?.();
       // change how long an existing setting lasts
-      if (r?.override_until) return this._do(this._holdMessage(r.id, r.override_temp));
+      if (r?.override_until && !r.advanced) {
+        const msg = this._holdMessage(r.id, r.override_temp);
+        return this._do(r.override_mode ? { ...msg, mode: r.override_mode } : msg);
+      }
       return this._render(true);
     }
     return undefined;
@@ -242,7 +257,7 @@ class TemperaHomePanel extends Base {
       <div class="between"><h2 style="margin:0;font-size:20px">${esc(now.toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" }))}</h2>
         <span class="muted">${h.outdoor == null ? "" : `Outside ${fmtSet(h.outdoor)}`}${h.context !== "home" ? ` · House ${esc(h.context)}` : ""}</span></div>
       ${this._legend()}
-      ${s.rooms.length ? s.rooms.map((r) => this._roomCard(r)).join("") : `<p class="muted">No rooms set up yet.${s.admin ? " Open Settings to add rooms." : ""}</p>`}`;
+      ${s.rooms.length ? s.rooms.map((r, i) => `${floorHeading(s.rooms, i)}${this._roomCard(r)}`).join("") : `<p class="muted">No rooms set up yet.${s.admin ? " Open Settings to add rooms." : ""}</p>`}`;
   }
 
   _legend() {
@@ -310,13 +325,16 @@ class TemperaHomePanel extends Base {
       : d?.forecast ? "Predicted from the forecast" : "Predicted, if it stays this cold outside";
     const holds = [["next", "Next change"], ["1h", "1 hour"], ["3h", "3 hours"], ["time", "A time"]];
     return `
-      <label class="f"><span>Room</span><select id="room">${s.rooms.map((x) => `<option value="${esc(x.id)}" ${x.id === r.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+      <label class="f"><span>Room</span><select id="room">${[...new Set(s.rooms.map((x) => x.floor))].map((f) => { const opts = s.rooms.filter((x) => x.floor === f).map((x) => `<option value="${esc(x.id)}" ${x.id === r.id ? "selected" : ""}>${esc(x.name)}</option>`).join(""); return s.rooms.some((x) => x.floor) ? `<optgroup label="${esc(f || "Other")}">${opts}</optgroup>` : opts; }).join("")}</select></label>
       ${warnings(r).map((w) => `<div class="alert" role="status">${esc(w)}</div>`).join("")}
       <div class="card" style="align-items:center">
         <span class="muted">Room now <b>${fmtTemp(r.current)}</b></span>
         <div class="wrap" style="gap:18px;flex-wrap:nowrap">${this._nudgers(r, "xl")}</div>
         <span style="font-size:14px;text-align:center">${esc(roomStatus(r, now))}</span>
         ${can.includes("temporary") ? `<div class="wrap" style="justify-content:center">
+          ${(r.types || []).map((t) => `<button class="chip ${activeType(r) === t.name ? "on" : ""}" data-action="type" data-room="${esc(r.id)}" data-mode="${esc(t.name)}" aria-pressed="${activeType(r) === t.name}">${esc(cap(t.name))} ${fmtSet(t.temp)}</button>`).join("")}</div>
+          ${advanceLabel(r) ? `<button class="btn secondary" data-action="advance" data-room="${esc(r.id)}">${esc(advanceLabel(r))}</button>` : ""}
+          <div class="wrap" style="justify-content:center">
           <label class="f check"><span>Hold until</span><select id="hold" style="width:auto">${holds.map(([v, t]) => `<option value="${v}" ${v === this.hold ? "selected" : ""}>${t}</option>`).join("")}</select></label>
           ${this.hold === "time" ? `<input type="time" id="holdat" aria-label="Hold until time" value="${esc(this.holdAt)}" style="width:auto">` : ""}</div>` : ""}
         ${r.min_temp != null || r.max_temp != null ? `<span class="muted">This room allows ${fmtSet(r.min_temp ?? 4)} to ${fmtSet(r.max_temp ?? 30)}</span>` : ""}

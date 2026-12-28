@@ -47,7 +47,10 @@ A room's own setting wins over its group, which wins over the house defaults, wh
  "rooms": {"spare_room": {"group": "bedrooms"}}}
 ```
 
-In `update_config`, `room_defaults` merges and `groups` replaces the whole list. Rooms in a deleted group are
+`floors` is an ordered list of `{"id", "name"}`; empty follows Home Assistant's floors. A room's `floor`
+is a floor id, `""` for none, or left out to follow its area. Rooms are shown in the order they are listed.
+
+In `update_config`, `floors` replaces the whole list, `room_defaults` merges and `groups` replaces the whole list. Rooms in a deleted group are
 released and keep only their own settings.
 
 - A time range may end the next day, for example `["22:00", "01:00", "night"]`.

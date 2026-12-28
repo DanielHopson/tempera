@@ -45,3 +45,27 @@ class ActualBoilerTracker:
                 )
             ]
         return []
+
+
+def on_intervals(
+    events: list[Event], midnight: datetime, now: datetime, on_since: datetime | None,
+) -> list[tuple[int, int]]:
+    """When the real boiler switch was on today, as (start, end) minutes after midnight.
+
+    `events` may start before today, so a run over midnight is seen. A run whose start or end was
+    missed (a restart) is left out, except the one running now, which counts from `on_since`."""
+    runs: list[tuple[datetime, datetime]] = []
+    start: datetime | None = None
+    for e in sorted((e for e in events if e.data.get("actual")), key=lambda e: e.ts):
+        if e.kind is EventKind.BOILER_ON:
+            start = e.ts
+        elif e.kind is EventKind.BOILER_OFF and start is not None:
+            runs.append((start, e.ts))
+            start = None
+    if on_since is not None:
+        runs.append((start or on_since, now))
+
+    def minute(ts: datetime) -> int:
+        return max(0, min(1440, int((ts - midnight).total_seconds() // 60)))
+
+    return [(minute(a), minute(b)) for a, b in runs if b > midnight]

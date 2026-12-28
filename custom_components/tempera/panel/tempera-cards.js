@@ -9,6 +9,12 @@ const esc = (s) =>
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_LABEL = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday", bank_holiday: "Bank holiday" };
 const PARTS = [["boost", "Boost"], ["temporary", "Temperature for a while"], ["levels", "Comfort and eco"], ["times", "Times"]];
+const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");
+const advanceLabel = (r) => (r.advanced ? "Cancel advance"
+  : r.advance_to ? `Advance to ${r.advance_to.name ? cap(r.advance_to.name) : `${Math.round(r.advance_to.temp * 10) / 10}°`}` : null);
+const activeType = (r) => (r.override_until ? r.override_mode : r.boost_until ? null : r.type);
+const floorHeading = (rooms, i) => (rooms.some((r) => r.floor) && (!i || rooms[i - 1].floor !== rooms[i].floor)
+  ? `<h3 class="floor">${esc(rooms[i].floor || "Other")}</h3>` : "");
 const deg = (v) => (v == null ? "–" : `${Number(v).toFixed(1)}°`);
 const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 const clock = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
@@ -65,6 +71,7 @@ const STYLE = `
   .err { color:var(--error-color,#b71c1c); font-size:13px; margin-bottom:8px; } .sub.err { font-size:12px; margin:0; }
   .ok { color:var(--success-color,#2e7d32); font-size:13px; margin-bottom:8px; }
   .muted { color:var(--secondary-text-color); font-size:12px; }
+  .floor { grid-column:1 / -1; margin:14px 0 4px; font-size:13px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--secondary-text-color); }
 `;
 
 class TemperaOverviewCard extends HTMLElement {
@@ -124,7 +131,7 @@ class TemperaOverviewCard extends HTMLElement {
   _rooms() {
     const all = this.state?.rooms || [];
     if (!this.config.rooms?.length) return all;
-    return this.config.rooms.map((id) => all.find((r) => r.id === id)).filter(Boolean);
+    return all.filter((r) => this.config.rooms.includes(r.id)); // always in Tempera's order
   }
 
   _parts(r) {
@@ -193,6 +200,8 @@ class TemperaOverviewCard extends HTMLElement {
       }
       case "set": await this._send(room, { type: "tempera/set_temperature", temperature: Number(d.temp), minutes: d.minutes }, "Set."); break;
       case "resume": await this._send(room, { type: "tempera/set_temperature", temperature: null }, "Back to the schedule."); break;
+      case "type": await this._send(room, { type: "tempera/set_temperature", temperature: null, mode: b.dataset.mode, minutes: d.minutes }, "Set."); break;
+      case "advance": await this._send(room, { type: "tempera/advance" }, r.advanced ? "Back to the schedule." : "Advanced."); break;
       case "boost": case "unboost": await this._send(room, { type: "tempera/boost", cancel: action === "unboost" }, action === "boost" ? "Boosting." : "Boost cancelled."); break;
       case "savelevels": {
         const levels = {};
@@ -254,6 +263,8 @@ class TemperaOverviewCard extends HTMLElement {
     if (this.note?.room === r.id) out += `<div class="${this.note.ok ? "ok" : "err"}">${esc(this.note.text)}</div>`;
     if (r.min_temp != null || r.max_temp != null) out += `<div class="muted">Allowed here: ${lo}° to ${hi}°</div>`;
     if (parts.includes("temporary")) {
+      out += `<div class="part"><div class="line">${(r.types || []).map((t) => `<button class="btn ${activeType(r) === t.name ? "" : "secondary"}" data-action="type" data-mode="${esc(t.name)}" ${id}>${esc(cap(t.name))} ${deg(t.temp)}</button>`).join("")}
+        ${advanceLabel(r) ? `<button class="btn secondary" data-action="advance" ${id}>${esc(advanceLabel(r))}</button>` : ""}</div></div>`;
       out += `<div class="part"><div>Temperature for a while</div><div class="line">
         <button class="btn secondary step" data-action="down" ${id} aria-label="Cooler">−</button><b>${deg(d.temp)}</b>
         <button class="btn secondary step" data-action="up" ${id} aria-label="Warmer">+</button>
@@ -306,7 +317,7 @@ class TemperaOverviewCard extends HTMLElement {
     else {
       if (this.config.show_house !== false) body += this._house();
       const rooms = this._rooms();
-      body += rooms.map((r) => this._room(r)).join("") || `<div class="muted">No rooms set up yet.</div>`;
+      body += rooms.map((r, i) => floorHeading(rooms, i) + this._room(r)).join("") || `<div class="muted">No rooms set up yet.</div>`;
       if (this.editable && rooms.length && !rooms.some((r) => this._parts(r).length)) body += `<div class="muted">View only for your account.</div>`;
     }
     this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card>${body}</ha-card>`;
@@ -365,12 +376,135 @@ class TemperaCardEditor extends HTMLElement {
   }
 }
 
+const HOUSE_STYLE = `
+  .top { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .boiler { font-weight:600; } .boiler.on { color:#e64a19; }
+  .runs { position:relative; height:16px; margin-top:6px; background:var(--divider-color); border-radius:4px; overflow:hidden; }
+  .runs i { position:absolute; top:0; bottom:0; min-width:2px; background:#e64a19; }
+  .runs b { position:absolute; top:0; bottom:0; width:2px; background:var(--primary-text-color); }
+  .hours { display:flex; justify-content:space-between; font-size:11px; color:var(--secondary-text-color); margin:2px 0 8px; }
+  .rooms { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); column-gap:20px; }
+  .room .title { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .room .line { margin:8px 0 0; }
+  button.btn { min-height:40px; }
+  button.btn:disabled { opacity:.4; cursor:default; }
+  .now { font-size:22px; font-weight:300; }
+  .set { min-width:48px; text-align:center; font-size:18px; }
+`;
+const SEND_AFTER = 900;
+
+/** The whole house on one card, for a wall display or a pop-up: boiler, and every room with its buttons. */
+class TemperaHouseCard extends TemperaOverviewCard {
+  constructor() {
+    super();
+    this.pending = {};
+    this.sending = {};
+  }
+  static getConfigElement() { return document.createElement("tempera-card-editor"); }
+  getCardSize() { return 4 + 2 * (this.state?.rooms.length || 4); }
+
+  _value(r) { return this.pending[r.id] ?? r.override_temp ?? r.setpoint ?? r.comfort; }
+
+  async _send(msg) {
+    try {
+      this.state = await this._hass.callWS(msg);
+      this.note = null;
+    } catch (e) {
+      this.note = { room: msg.room_id, text: e.message || String(e) };
+    }
+    this._render();
+  }
+
+  _click(e) {
+    const b = e.target.closest("[data-action]");
+    if (!b || b.disabled) return;
+    const { action, room, by, mode } = b.dataset;
+    const r = this.state?.rooms.find((x) => x.id === room);
+    if (!r) return;
+    clearTimeout(this.sending[room]);
+    const base = { room_id: room };
+    if (action === "nudge") {
+      // taps add up and are sent once the tapping stops
+      this.pending[room] = Math.min(r.max_temp ?? 30, Math.max(r.min_temp ?? 4, Number(this._value(r)) + Number(by)));
+      this.sending[room] = setTimeout(async () => {
+        const temperature = this.pending[room];
+        await this._send({ ...base, type: "tempera/set_temperature", temperature, until_next: true });
+        if (this.pending[room] === temperature) delete this.pending[room];
+        this._render();
+      }, SEND_AFTER);
+      this._render();
+      return;
+    }
+    delete this.pending[room];
+    if (action === "type") this._send({ ...base, type: "tempera/set_temperature", temperature: null, mode, until_next: true });
+    else if (action === "advance") this._send({ ...base, type: "tempera/advance" });
+    else if (action === "resume") {
+      if (r.boost_until) this._send({ ...base, type: "tempera/boost", cancel: true }).then(() => this._send({ ...base, type: "tempera/set_temperature", temperature: null }));
+      else this._send({ ...base, type: "tempera/set_temperature", temperature: null });
+    }
+  }
+
+  _boiler() {
+    const h = this.state.hub;
+    const runs = h.boiler_runs || [];
+    const total = runs.reduce((sum, [a, z]) => sum + z - a, 0);
+    const known = h.actual_boiler_on != null;
+    const firing = known ? h.actual_boiler_on : h.boiler_would_fire;
+    const label = known ? (firing ? "Boiler firing" : "Boiler off") : firing ? "Boiler would be firing" : "Boiler would be off";
+    return `<div class="top"><span class="boiler ${firing ? "on" : ""}">${label}</span>${known ? `<span class="muted">${total} min on today</span>` : ""}</div>
+      ${known ? `<div class="runs" role="img" aria-label="Boiler on for ${total} minutes today">${runs.map(([a, z]) => `<i style="left:${a / 14.4}%;width:${(z - a) / 14.4}%"></i>`).join("")}<b style="left:${this._now() / 14.4}%"></b></div>
+      <div class="hours"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>` : ""}`;
+  }
+
+  _houseRoom(r) {
+    const id = `data-room="${esc(r.id)}"`;
+    const can = (r.can || []).includes("temporary");
+    const until = r.boost_until ? `Boost until ${clock(r.boost_until)}`
+      : r.override_until ? `${r.advanced ? "Advanced" : "Set"} to ${deg(r.override_temp)} until ${clock(r.override_until)}`
+      : `Next: ${nextChange(r.plan, this._now())}`;
+    const value = this._value(r);
+    const buttons = !can ? "" : `<div class="line">
+        <button class="btn secondary step" data-action="nudge" data-by="-0.5" ${id} aria-label="Cooler" ${value <= (r.min_temp ?? 4) ? "disabled" : ""}>−</button>
+        <b class="set">${deg(value)}</b>
+        <button class="btn secondary step" data-action="nudge" data-by="0.5" ${id} aria-label="Warmer" ${value >= (r.max_temp ?? 30) ? "disabled" : ""}>+</button>
+        ${(r.types || []).map((t) => `<button class="btn ${activeType(r) === t.name ? "" : "secondary"}" data-action="type" data-mode="${esc(t.name)}" ${id} aria-pressed="${activeType(r) === t.name}">${esc(cap(t.name))}</button>`).join("")}
+      </div><div class="line">
+        ${advanceLabel(r) ? `<button class="btn secondary" data-action="advance" ${id}>${esc(advanceLabel(r))}</button>` : ""}
+        <button class="btn secondary" data-action="resume" ${id} ${r.override_until || r.boost_until ? "" : "disabled"}>Return to schedule</button>
+      </div>`;
+    return `<div class="room">
+      <div class="title"><span class="name">${esc(r.name)}</span><span class="now">${deg(r.current)}</span></div>
+      <div class="muted">${r.demand ? `<span class="flame">Heating</span> · ` : ""}${esc(until)}</div>
+      ${r.safety ? `<div class="sub err">⚠ ${esc(r.safety)}</div>` : ""}
+      ${this.note?.room === r.id ? `<div class="err">${esc(this.note.text)}</div>` : ""}
+      ${buttons}
+    </div>`;
+  }
+
+  _render() {
+    let body;
+    if (this._loadError) body = `<div class="err">${esc(this._loadError)}</div>`;
+    else if (!this.state) body = `<div class="muted">Loading…</div>`;
+    else {
+      const rooms = this._rooms();
+      body = `${this.config.show_house === false ? "" : this._boiler()}
+        ${this.state.hub.mode === "active" ? "" : `<div class="muted">Watching only: these buttons do not change the heating yet.</div>`}
+        ${rooms.some((r) => (r.can || []).includes("temporary")) ? "" : `<div class="muted">This login cannot change temperatures.</div>`}
+        <div class="rooms">${rooms.map((r, i) => floorHeading(rooms, i) + this._houseRoom(r)).join("")}</div>`;
+    }
+    const title = this.config.title ?? "Heating";
+    this.shadowRoot.innerHTML = `<style>${STYLE}${HOUSE_STYLE}</style><ha-card>${title ? `<h2>${esc(title)}</h2>` : ""}${body}</ha-card>`;
+  }
+}
+
 const define = (name, cls) => customElements.get(name) || customElements.define(name, cls);
 define("tempera-card-editor", TemperaCardEditor);
 define("tempera-overview-card", TemperaOverviewCard);
 define("tempera-control-card", TemperaControlCard);
+define("tempera-house-card", TemperaHouseCard);
 window.customCards = window.customCards || [];
 for (const [type, name, description] of [
   ["tempera-overview-card", "Tempera overview", "Every room at a glance, view only"],
   ["tempera-control-card", "Tempera controls", "Change the temperatures and times you are allowed to"],
+  ["tempera-house-card", "Tempera house", "Boiler and every room with its buttons, for a wall display or pop-up"],
 ]) if (!window.customCards.some((c) => c.type === type)) window.customCards.push({ type, name, description });

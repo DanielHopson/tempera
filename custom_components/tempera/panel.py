@@ -13,7 +13,7 @@ PANEL_DIR = pathlib.Path(__file__).parent / "panel"
 STATIC_URL = f"/{DOMAIN}_static"
 JS_FILE = "tempera-panel.js"
 CARDS_FILE = "tempera-cards.js"
-VERSION = "0.3.0"  # bump to bust the browser cache when the panel JS changes
+VERSION = "0.4.0"  # bump to bust the browser cache when the panel JS changes
 
 
 async def async_register(hass: "HomeAssistant") -> None:

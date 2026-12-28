@@ -63,6 +63,16 @@ def find_valve_numbers(hass: "HomeAssistant", climate_id: str) -> tuple[str | No
     return opening, closing, disabled
 
 
+def floor_layout(hass: "HomeAssistant") -> tuple[list[dict[str, str]], dict[str, str]]:
+    """Home Assistant's floors in order, and which floor each area is on."""
+    from homeassistant.helpers import area_registry as ar
+    from homeassistant.helpers import floor_registry as fr
+
+    floors = [{"id": f.floor_id, "name": f.name} for f in fr.async_get(hass).async_list_floors()]
+    areas = {a.id: a.floor_id for a in ar.async_get(hass).async_list_areas() if a.floor_id}
+    return floors, areas
+
+
 def rooms_from_discovery(hass: "HomeAssistant", ignore: set[str], include_unsuggested: bool = False) -> tuple[list[dict[str, Any]], list[str]]:
     """Room config dicts (importable format) for discovered rooms, plus warnings."""
     areas, devices, entities = snapshot(hass)

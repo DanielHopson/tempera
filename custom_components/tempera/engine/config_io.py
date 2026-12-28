@@ -10,6 +10,7 @@ from typing import Any
 
 from .boiler import BoilerConfig
 from .driver import DriverSettings, TrvConfig
+from .layout import parse_floors
 from .room import (
     DEFAULT_MATRIX,
     HubParams,
@@ -42,6 +43,7 @@ class RoomBinding:
     # from this entity instead: a climate (hvac_action heating) or a switch/binary sensor/boolean (on).
     legacy_demand_entity: str | None = None
     group: str | None = None  # id of the group this room belongs to
+    floor: str | None = None  # None: follow the area's floor; "": no floor
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,8 @@ class FullConfig:
     room_defaults: dict[str, Any] = field(default_factory=dict)
     # [{"id", "name", "share": [...SHARED], "settings": {...}}]; a room joins with "group": id
     groups: tuple[dict[str, Any], ...] = ()
+    # [{"id", "name"}] in the order shown; empty follows Home Assistant's floors
+    floors: tuple[dict[str, str], ...] = ()
 
 
 # What a group can share, and the room settings that go with each.
@@ -259,6 +263,7 @@ def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
         window_entities=tuple(raw.get("windows", [])),
         legacy_demand_entity=raw.get("legacy_demand_entity"),
         group=raw.get("group"),
+        floor=raw.get("floor"),
     )
     if cfg.day_mode not in (None, *DAY_MODES):
         raise ValueError(f"{cfg.name}: day_mode must be one of {', '.join(DAY_MODES)}")
@@ -284,6 +289,7 @@ def full_room_dict(cfg: RoomConfig, b: RoomBinding) -> dict[str, Any]:
         "base": cfg.base,
         "day_mode": cfg.day_mode,
         "group": b.group,
+        "floor": b.floor,
         "skip_dates": [d.isoformat() for d in cfg.skip_dates],
         "bank_holiday_follows": cfg.bank_holiday_follows,
         "dead_time_minutes": cfg.dead_time_minutes,
@@ -333,7 +339,7 @@ def room_to_dict(cfg: RoomConfig, b: RoomBinding, inherited: dict[str, Any] | No
     out = {k: v for k, v in full.items() if k not in INHERITABLE or v != base.get(k)}
     if "presence" in base and "presence" not in full:
         out["presence"] = {"sources": [], "match": "any"}  # follows nobody, unlike what it would inherit
-    for k in ("group", "day_mode"):
+    for k in ("group", "day_mode", "floor"):
         if out.get(k, 0) is None and base.get(k) is None:
             del out[k]
     if not out.get("skip_dates"):
@@ -407,7 +413,7 @@ def config_from_dict(raw: dict[str, Any], *, force_observe: bool = False) -> Ful
         if force_observe and binding.mode != "observe":
             binding = RoomBinding(**{**binding.__dict__, "mode": "observe"})
         rooms[cfg.room_id] = (cfg, binding)
-    return FullConfig(hub, params, boiler, driver, rooms, defaults, tuple(groups))
+    return FullConfig(hub, params, boiler, driver, rooms, defaults, tuple(groups), tuple(parse_floors(raw.get("floors"))))
 
 
 def config_to_dict(c: FullConfig) -> dict[str, Any]:
@@ -423,6 +429,7 @@ def config_to_dict(c: FullConfig) -> dict[str, Any]:
         "driver": asdict(c.driver),
         "room_defaults": dict(c.room_defaults),
         "groups": [dict(g) for g in c.groups],
+        "floors": [dict(f) for f in c.floors],
         "rooms": [room_to_dict(cfg, b, layers_for(c.room_defaults, c.groups, b.group)) for cfg, b in c.rooms.values()],
     }
 

@@ -277,6 +277,8 @@ class RoomState:
     boost_until: datetime | None = None
     override_temp: float | None = None  # a temporary temperature chosen by a person
     override_until: datetime | None = None
+    override_mode: str | None = None  # a temperature type chosen by a person; follows its temperature
+    override_advance: bool = False  # the hold is the next scheduled setting, started early
     preheat_latched: bool = False
     trickle_on: bool = False
     window_open_since: datetime | None = None
@@ -297,6 +299,8 @@ class RoomState:
             "boost_until": dt(self.boost_until),
             "override_temp": self.override_temp,
             "override_until": dt(self.override_until),
+            "override_mode": self.override_mode,
+            "override_advance": self.override_advance,
             "preheat_latched": self.preheat_latched,
             "trickle_on": self.trickle_on,
             "window_open_since": dt(self.window_open_since),
@@ -319,6 +323,8 @@ class RoomState:
             boost_until=dt(raw.get("boost_until")),
             override_temp=raw.get("override_temp"),
             override_until=dt(raw.get("override_until")),
+            override_mode=raw.get("override_mode"),
+            override_advance=raw.get("override_advance", False),
             preheat_latched=raw.get("preheat_latched", False),
             trickle_on=raw.get("trickle_on", False),
             window_open_since=dt(raw.get("window_open_since")),
@@ -401,6 +407,20 @@ def minutes_to_next_change(
     tomorrow."""
     current, upcoming = timeline(cfg, hub, now, bank_holiday_today, bank_holiday_tomorrow, bank_holiday_yesterday)
     return next((mins for mins, st in upcoming if st.target != current.target), None)
+
+
+def next_setting(
+    cfg: RoomConfig, hub: HubParams, now: datetime, bank_holiday_today: bool, bank_holiday_tomorrow: bool,
+    bank_holiday_yesterday: bool = False,
+) -> tuple[float | str, float | None] | None:
+    """For Advance: (the next different setting, minutes until the one after it), or None if the times
+    do not change before the end of tomorrow. The second value is None if nothing follows it."""
+    current, upcoming = timeline(cfg, hub, now, bank_holiday_today, bank_holiday_tomorrow, bank_holiday_yesterday)
+    changes = iter(upcoming)
+    target = next((st.target for _mins, st in changes if st.target != current.target), None)
+    if target is None:
+        return None
+    return target, next((mins for mins, st in changes if st.target != target), None)
 
 
 def stay_active(
@@ -706,7 +726,11 @@ def decide(
         state = replace(state, boost_until=None)
 
     if state.override_until is not None and now >= state.override_until:
-        state = replace(state, override_temp=None, override_until=None)
+        state = clear_override(state)
+    # An advance that turned the heating down must not stop the warm-up for the next warm time.
+    if (state.override_advance and w.step.code == "preheat"
+            and w.step.effective > (state.override_temp or 0.0) + 1e-9):
+        state = clear_override(state)
     manual = state.override_temp is not None and state.override_until is not None
 
     trickle = False
@@ -729,7 +753,12 @@ def decide(
     elif manual:
         mode, code = RoomMode.SETPOINT, "manual"
         step_setpoint = state.override_temp
-        msg = f"{cfg.name}: set to {_fmt(state.override_temp)}°C until {state.override_until:%H:%M}"
+        kind = state.override_mode
+        if kind in hub.house_temps:  # a chosen type: use its temperature as it is now
+            step_setpoint = resolve_temp(cfg, hub, kind, Context.HOME)
+        what = f"{kind} ({_fmt(step_setpoint)}°C)" if kind else f"{_fmt(step_setpoint)}°C"
+        verb = "advanced to" if state.override_advance else "set to"
+        msg = f"{cfg.name}: {verb} {what} until {state.override_until:%H:%M}"
     elif inp.context is Context.HOLIDAY:
         mode, code = RoomMode.ECO, "holiday"
         msg = f"{cfg.name}: holiday, eco"
@@ -836,11 +865,18 @@ def decide(
 
 def start_boost(state: RoomState, hub: HubParams, now: datetime) -> RoomState:
     return replace(state, boost_until=now + timedelta(minutes=hub.boost_hold_minutes),
-                   override_temp=None, override_until=None)
+                   override_temp=None, override_until=None, override_mode=None, override_advance=False)
 
 
-def start_override(state: RoomState, temp: float, minutes: float, now: datetime) -> RoomState:
-    return replace(state, override_temp=temp, override_until=now + timedelta(minutes=minutes), boost_until=None)
+def clear_override(state: RoomState) -> RoomState:
+    return replace(state, override_temp=None, override_until=None, override_mode=None, override_advance=False)
+
+
+def start_override(
+    state: RoomState, temp: float, minutes: float, now: datetime, mode: str | None = None, advance: bool = False,
+) -> RoomState:
+    return replace(state, override_temp=temp, override_until=now + timedelta(minutes=minutes), boost_until=None,
+                   override_mode=mode, override_advance=advance)
 
 
 def decide_house(

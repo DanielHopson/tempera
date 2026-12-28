@@ -3,6 +3,15 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.4.0 - 28 December 2026
+
+- Choose a temperature type (Comfort, Eco or your own) from the room screen and the control card.
+- New Advance button: starts the next scheduled setting now, until the one after it. Press again to cancel.
+- Floors: rooms are shown by floor (from Home Assistant to start with). On the Groups screen you can rename,
+  add and reorder floors, move and reorder rooms, and reorder groups.
+- New "Tempera house" card for a wall display or pop-up: whether the boiler is firing, when it has been on
+  today, and every room with type buttons, + and −, Advance and Return to schedule.
+
 ## 0.3.0 - 28 December 2026
 
 - A quiet room sensor is no longer treated as broken. Fresh radiator valves and any extra sensors take

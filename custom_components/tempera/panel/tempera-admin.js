@@ -1,14 +1,14 @@
 /* Schedule, Groups and Settings, plus the log, stats and access pages.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.3.0";
+import { Base } from "./tempera-base.js?v=0.4.0";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
   matchEntities, modeNames, moveRange, nearestType, newModeError, niceDay, normalise, ownValues, parseList,
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
-} from "./tempera-lib.js?v=0.3.0";
+} from "./tempera-lib.js?v=0.4.0";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
@@ -114,6 +114,9 @@ export class TemperaAdminPanel extends Base {
       this.cfg = r.config;
       this.cfg.room_defaults ||= {};
       this.cfg.groups ||= [];
+      this.cfg.floors ||= [];
+      this.layout = r.layout || { ha_floors: [], area_floor: {} };
+      this._sortRooms();
       (this.cfg.params ||= {}).bank_holiday_follows ||= "sun";
       this.builtin = r.builtin;
       this.shared = r.shared;
@@ -203,7 +206,87 @@ export class TemperaAdminPanel extends Base {
     else if (what === "start" || what === "end") this._slideRange(what, Number(value));
     else if (what === "temp") this._setType(Number(value));
     else if (what === "groupname") this.cfg.groups.find((g) => g.id === this.renaming).name = value;
-    else if (what === "logroom") { this.logRoom = value; this._loadLog().then(() => this._render()); }
+    else if (what.startsWith("roomfloor:")) {
+      this._ownLayout();
+      this.cfg.rooms.find((r) => r.id === what.slice(10)).floor = value;
+      this._ownLayout();
+    } else if (what === "logroom") { this.logRoom = value; this._loadLog().then(() => this._render()); }
+  }
+
+  _floors() { return this.cfg.floors.length ? this.cfg.floors : this.layout.ha_floors; }
+  _floorOf(room, floors = this._floors()) {
+    const id = room.floor ?? this.layout.area_floor[room.area_id] ?? "";
+    return floors.some((f) => f.id === id) ? id : "";
+  }
+  /** The first change makes the arrangement Tempera's own: floors, each room's floor, and room order. */
+  _ownLayout() {
+    const floors = clone(this._floors());
+    for (const r of this.cfg.rooms) r.floor = this._floorOf(r, floors);
+    this.cfg.floors = floors;
+    this._sortRooms();
+  }
+  _sortRooms() {
+    const floors = this._floors();
+    const at = (r) => { const i = floors.findIndex((f) => f.id === this._floorOf(r, floors)); return i < 0 ? floors.length : i; };
+    this.cfg.rooms.sort((a, b) => at(a) - at(b));
+  }
+
+  _layoutCard() {
+    const floors = this._floors();
+    const arrows = (action, id, name, i, n) => [[-1, "↑", "up"], [1, "↓", "down"]].map(([by, sign, word]) =>
+      `<button class="round" data-action="${action}" data-id="${esc(id)}" data-by="${by}" aria-label="Move ${esc(name)} ${word}" ${i + by < 0 || i + by >= n ? "disabled" : ""}>${sign}</button>`).join("");
+    const block = (id, name, i) => {
+      const rooms = this.cfg.rooms.filter((r) => this._floorOf(r, floors) === id);
+      if (!id && !rooms.length) return "";
+      return `<div class="setting"><div class="between"><b style="flex:1">${esc(name)}</b>
+          ${id ? `${arrows("movefloor", id, name, i, floors.length)}<button class="link" data-action="renamefloor" data-id="${esc(id)}">Rename</button><button class="link" data-action="delfloor" data-id="${esc(id)}">Delete</button>` : ""}</div>
+        ${rooms.map((r, n) => `<div class="between"><span style="flex:1">${esc(r.name)}</span>
+          <select data-pick="roomfloor:${esc(r.id)}" aria-label="Floor for ${esc(r.name)}" style="width:auto">
+            ${floors.map((f) => `<option value="${esc(f.id)}" ${f.id === id ? "selected" : ""}>${esc(f.name)}</option>`).join("")}<option value="" ${id ? "" : "selected"}>No floor</option></select>
+          ${arrows("moveroom", r.id, r.name, n, rooms.length)}</div>`).join("")}</div>`;
+    };
+    return `<div class="card"><h2>Floors and room order</h2>
+      <span class="muted">${this.cfg.floors.length ? "Your own arrangement." : "Following Home Assistant’s floors."} This is the order rooms are shown in.</span>
+      ${floors.map((f, i) => block(f.id, f.name, i)).join("")}${block("", "No floor", 0)}
+      <div class="wrap"><button class="btn secondary" data-action="addfloor">+ New floor</button>
+        ${this.cfg.floors.length ? `<button class="link" data-action="hafloors">Use Home Assistant’s floors</button>` : ""}</div></div>`;
+  }
+
+  _layoutAction(d) {
+    if (d.action === "hafloors") {
+      this.cfg.floors = [];
+      for (const r of this.cfg.rooms) delete r.floor;
+      return;
+    }
+    if (d.action === "addfloor" || d.action === "renamefloor") {
+      const old = this._floors().find((f) => f.id === d.id);
+      const name = (prompt("Floor name?", old?.name || "") || "").trim();
+      if (!name) return;
+      this._ownLayout();
+      if (old) this.cfg.floors.find((f) => f.id === d.id).name = name;
+      else {
+        let id = slugify(name);
+        while (this.cfg.floors.some((f) => f.id === id)) id += "_2";
+        this.cfg.floors.push({ id, name });
+      }
+      return;
+    }
+    this._ownLayout();
+    const swap = (list, i, j) => { [list[i], list[j]] = [list[j], list[i]]; };
+    if (d.action === "delfloor") {
+      this.cfg.floors = this.cfg.floors.filter((f) => f.id !== d.id);
+      for (const r of this.cfg.rooms) if (r.floor === d.id) r.floor = "";
+    } else if (d.action === "movefloor") {
+      const i = this.cfg.floors.findIndex((f) => f.id === d.id);
+      swap(this.cfg.floors, i, i + Number(d.by));
+      this._ownLayout();
+    } else {
+      const i = this.cfg.rooms.findIndex((r) => r.id === d.id);
+      const by = Number(d.by);
+      let j = i + by;
+      while (this.cfg.rooms[j] && this.cfg.rooms[j].floor !== this.cfg.rooms[i].floor) j += by;
+      if (this.cfg.rooms[j]) swap(this.cfg.rooms, i, j);
+    }
   }
 
   _join(room, groupId) {
@@ -273,6 +356,14 @@ export class TemperaAdminPanel extends Base {
         if (used.length) { this.msg = { kind: "err", text: `${d.name} is used by ${used.join(", ")}. Change those times first.` }; break; }
         delete this.cfg.params.house_temps[d.name];
         for (const s of [this.cfg.room_defaults, ...this.cfg.groups.map((g) => g.settings), ...this.cfg.rooms]) delete s?.temp_overrides?.[d.name];
+        break;
+      }
+      // floors and order
+      case "movefloor": case "moveroom": case "addfloor": case "renamefloor": case "delfloor": case "hafloors": this._layoutAction(d); break;
+      case "movegroup": {
+        const i = this.cfg.groups.findIndex((g) => g.id === d.group);
+        const j = i + Number(d.by);
+        [this.cfg.groups[i], this.cfg.groups[j]] = [this.cfg.groups[j], this.cfg.groups[i]];
         break;
       }
       // groups
@@ -740,8 +831,8 @@ export class TemperaAdminPanel extends Base {
 
   _groupsPage() {
     const chip = (on, label, attrs) => `<button class="chip ${on ? "on" : ""}" ${attrs} aria-pressed="${on}">${on ? "✓ " : ""}${esc(label)}</button>`;
-    const cards = this.cfg.groups.map((g) => `<div class="card">
-      <div class="between"><h2>${esc(g.name)}</h2><button class="link" data-action="rename" data-group="${esc(g.id)}">Rename</button></div>
+    const cards = this.cfg.groups.map((g, i) => `<div class="card">
+      <div class="between"><h2 style="flex:1">${esc(g.name)}</h2>${[[-1, "↑", "up"], [1, "↓", "down"]].map(([by, sign, word]) => `<button class="round" data-action="movegroup" data-group="${esc(g.id)}" data-by="${by}" aria-label="Move ${esc(g.name)} ${word}" ${i + by < 0 || i + by >= this.cfg.groups.length ? "disabled" : ""}>${sign}</button>`).join("")}<button class="link" data-action="rename" data-group="${esc(g.id)}">Rename</button></div>
       <span class="muted">Rooms (tap to add or remove)</span>
       <div class="wrap">${this.cfg.rooms.map((r) => chip(r.group === g.id, r.name, `data-action="member" data-group="${esc(g.id)}" data-room="${esc(r.id)}"`)).join("")}</div>
       <span class="muted">Shared by this group</span>
@@ -751,7 +842,7 @@ export class TemperaAdminPanel extends Base {
         <button class="link" data-action="settingsfor" data-scope="g:${esc(g.id)}">Other settings ›</button>
         <button class="link" data-action="delgroup" data-group="${esc(g.id)}">Delete</button></div>
     </div>`).join("");
-    return `<span class="muted">Set something once for several rooms. A room is in one group, and can still have its own setting.</span>
+    return `${this._layoutCard()}<h2>Groups</h2><span class="muted">Set something once for several rooms. A room is in one group, and can still have its own setting.</span>
       ${cards}<button class="btn secondary" data-action="addgroup">+ New group</button>`;
   }
 
@@ -1023,11 +1114,12 @@ export class TemperaAdminPanel extends Base {
       <td class="num">${d.actual_boiler_starts}</td><td class="num">${Math.round(d.actual_boiler_run_minutes)}</td><td class="num">${lph ? ((d.actual_boiler_run_minutes / 60) * lph).toFixed(1) : "–"}</td></tr>`;
     const roomMin = {};
     for (const d of days) for (const [r, m] of Object.entries(d.room_demand_minutes || {})) roomMin[r] = (roomMin[r] || 0) + m;
+    const at = (id) => this.cfg.rooms.findIndex((r) => r.id === id); // same order as everywhere else
     const name = (id) => this.cfg.rooms.find((r) => r.id === id)?.name || id;
     return `<div class="card"><h2>Boiler, last ${days.length} days</h2>
       <span class="muted">"Would" is Tempera's own logic. "Actual" is the real boiler switch. Oil is estimated from actual run time${lph ? "" : " (set litres per hour under Boiler and house sensors)"}.</span>
       <div class="scroll"><table><tr><th>Date</th><th class="num">Would: starts</th><th class="num">min</th><th class="num">Actual: starts</th><th class="num">min</th><th class="num">L</th></tr>${days.map(row).join("")}</table></div></div>
-      <div class="card"><h2>Minutes each room asked for heat</h2><table>${Object.entries(roomMin).sort((a, b) => b[1] - a[1]).map(([r, m]) => `<tr><td>${esc(name(r))}</td><td class="num">${Math.round(m)}</td></tr>`).join("") || `<tr><td class="muted">Nothing yet.</td></tr>`}</table></div>`;
+      <div class="card"><h2>Minutes each room asked for heat</h2><table>${Object.entries(roomMin).sort((a, b) => at(a[0]) - at(b[0])).map(([r, m]) => `<tr><td>${esc(name(r))}</td><td class="num">${Math.round(m)}</td></tr>`).join("") || `<tr><td class="muted">Nothing yet.</td></tr>`}</table></div>`;
   }
 
   _accessPage() {

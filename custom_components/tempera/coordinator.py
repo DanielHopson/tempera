@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
 from .const import DOMAIN
-from .engine.actual import ActualBoilerTracker
+from .engine.actual import ActualBoilerTracker, on_intervals
 from .engine.antibounce import AntiBounceConfig, analyse
 from .engine.boiler import BoilerState, DemandSource, EXTERNAL_START, counted_sources, heartbeat_expired, tick
 from .engine.config_io import FullConfig, RoomBinding, config_from_dict, config_to_dict, ranges_to_dict
@@ -19,6 +19,7 @@ from .engine.driver import TrvDriverState, TrvLive, apply_calls, plan_trv
 from .engine.events import EventLog
 from .engine.guard import WriteGuard
 from .engine.history import History
+from .engine.layout import arrange
 from .engine.predict import day_plan, learn_cooling, plan_at, predict, spans
 from .engine.health import HealthConfig, HealthState, RoomReading, TrvReading, check_house
 from .engine.models import Event, EventKind, Mode
@@ -35,6 +36,8 @@ from .engine.room import (
     resolve_temp,
     start_boost,
     start_override,
+    clear_override,
+    next_setting,
 )
 from .engine.slope import SlopeTracker
 from .engine.sources import Offsets, Reading, Sensor, choose
@@ -88,6 +91,8 @@ class TemperaCoordinator:
         self._learned_at: dict[str, Any] = {}
         self.boiler_would_fire = False
         self.actual_boiler_on: bool | None = None
+        # () -> (Home Assistant's floors in order, {area id: floor id}); set by the integration setup
+        self.floor_source: Callable[[], tuple[list, dict]] = lambda: ([], {})
         self.last_refresh = None
         self.last_suggestion: str | None = None
         self._slopes: dict[str, SlopeTracker] = {}
@@ -497,8 +502,8 @@ class TemperaCoordinator:
             return None
         return "from backup sensors" if reading.source == "backup" else "last reading"
 
-    def next_change(self, rid: str, now) -> float | None:
-        rcfg = self.config.rooms[rid][0]
+    def _bank_holidays(self, now) -> tuple[bool, bool, bool]:
+        """(today, tomorrow, yesterday) as far as already known."""
         today = now.date()
         one = timedelta(days=1)
 
@@ -507,7 +512,15 @@ class TemperaCoordinator:
                 return d.weekday() < 5 and not self._is_on(self.config.hub.workday_entity, True)
             return self._bh_cache.get(d, False)
 
-        return minutes_to_next_change(rcfg, self.config.params, now, bh(today), bh(today + one), bh(today - one))
+        return bh(today), bh(today + one), bh(today - one)
+
+    def advance_setting(self, rid: str, now):
+        rcfg = self.config.rooms[rid][0]
+        return next_setting(rcfg, self.config.params, now, *self._bank_holidays(now))
+
+    def next_change(self, rid: str, now) -> float | None:
+        rcfg = self.config.rooms[rid][0]
+        return minutes_to_next_change(rcfg, self.config.params, now, *self._bank_holidays(now))
 
     def _check_health(self, now, rooms) -> list[Event]:
         """Fault checks on what the house reports. Runs in every mode and only reads."""
@@ -697,14 +710,19 @@ class TemperaCoordinator:
 
     async def async_set_temperature(
         self, room_id: str, temperature: float | None, minutes: float = 60.0, who: str = "a card",
-        until_next: bool = False,
+        until_next: bool = False, mode: str | None = None,
     ) -> None:
-        """Hold a temperature for a while; None goes back to the schedule."""
+        """Hold a temperature, or a temperature type by name, for a while; None for both goes back to
+        the schedule."""
         rcfg = self.config.rooms[room_id][0]  # KeyError for an unknown room
         state = self.room_states.get(room_id, RoomState())
         now = self._now()
+        if mode is not None:
+            if mode not in self.config.params.house_temps or mode in ("boost", "frost"):
+                raise ValueError(f"there is no temperature type called {mode!r}")
+            temperature = resolve_temp(rcfg, self.config.params, mode, Context.HOME)
         if temperature is None:
-            self.room_states[room_id] = replace(state, override_temp=None, override_until=None)
+            self.room_states[room_id] = clear_override(state)
             msg = f"{rcfg.name}: {who} returned to the schedule"
         else:
             temp = check_temp(rcfg, temperature)
@@ -713,8 +731,32 @@ class TemperaCoordinator:
                 minutes = MAX_OVERRIDE_MINUTES if change is None else max(5.0, min(change, MAX_OVERRIDE_MINUTES))
             if not 5 <= minutes <= MAX_OVERRIDE_MINUTES:
                 raise ValueError(f"duration must be between 5 and {MAX_OVERRIDE_MINUTES} minutes")
-            self.room_states[room_id] = start_override(state, temp, minutes, now)
-            msg = f"{rcfg.name}: {who} set {temp:g}°C for {minutes:.0f} min"
+            self.room_states[room_id] = start_override(state, temp, minutes, now, mode)
+            what = f"{mode} ({temp:g}°C)" if mode else f"{temp:g}°C"
+            msg = f"{rcfg.name}: {who} set {what} for {minutes:.0f} min"
+        self._log(Event(now, EventKind.DECISION, msg, room_id, "manual", {}))
+        await self.async_refresh()
+
+    async def async_advance(self, room_id: str, who: str = "a card") -> None:
+        """Start the next scheduled setting now, until the one after it. Again to cancel."""
+        rcfg = self.config.rooms[room_id][0]  # KeyError for an unknown room
+        state = self.room_states.get(room_id, RoomState())
+        now = self._now()
+        if state.override_advance and state.override_until and state.override_until > now:
+            self.room_states[room_id] = clear_override(state)
+            msg = f"{rcfg.name}: {who} cancelled advance"
+        else:
+            found = self.advance_setting(room_id, now)
+            if found is None:
+                raise ValueError("nothing different is scheduled before the end of tomorrow")
+            target, until = found
+            mode = target if isinstance(target, str) else None
+            temp = resolve_temp(rcfg, self.config.params, mode, Context.HOME) if mode else target
+            if rcfg.max_temp is not None:
+                temp = min(temp, rcfg.max_temp)
+            minutes = MAX_OVERRIDE_MINUTES if until is None else max(5.0, min(until, MAX_OVERRIDE_MINUTES))
+            self.room_states[room_id] = start_override(state, temp, minutes, now, mode, advance=True)
+            msg = f"{rcfg.name}: {who} advanced to {mode or f'{temp:g}°C'} for {minutes:.0f} min"
         self._log(Event(now, EventKind.DECISION, msg, room_id, "manual", {}))
         await self.async_refresh()
 
@@ -764,11 +806,23 @@ class TemperaCoordinator:
             "plan": [[s.start, temp(s.target)] for s in day_steps(rcfg, hub, now.date(), bank_holiday)],
             "override_temp": st.override_temp if st else None,
             "override_until": st.override_until.isoformat() if st and st.override_until else None,
+            "override_mode": st.override_mode if st else None,
+            "advanced": bool(st and st.override_advance and st.override_until),
+            "types": [{"name": n, "temp": temp(n)} for n in hub.house_temps if n not in ("boost", "frost")],
         }
+        upcoming = self.advance_setting(rid, now)
+        out["advance_to"] = None if upcoming is None else {
+            "name": upcoming[0] if isinstance(upcoming[0], str) else None, "temp": temp(upcoming[0])}
         if "times" in can:
             out["ranges"] = ranges_to_dict(rcfg.ranges)
             out["own_bank_holiday"] = (rcfg.bank_holiday_follows or hub.bank_holiday_follows) == "own"
         return out
+
+    def boiler_runs(self, now) -> list[tuple[int, int]]:
+        """Today's on times of the real boiler switch."""
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        on_since = self._actual.on_since if self.actual_boiler_on else None
+        return on_intervals(self.events.query(since=midnight - timedelta(days=1)), midnight, now, on_since)
 
     def panel_state(self, admin: bool, user_id: str | None = None, is_admin: bool = False) -> dict[str, Any]:
         day = self.today()
@@ -797,6 +851,11 @@ class TemperaCoordinator:
                         ([d.numbers["safety"]] if d and d.numbers.get("safety") else []) + self.health.problems(rid)) or None,
                 }
             )
+        ha_floors, area_floor = self.floor_source()
+        order = arrange([(rid, b.area_id, b.floor) for rid, (_c, b) in self.config.rooms.items()],
+                        self.config.floors, ha_floors, area_floor)
+        by_id = {r["id"]: r for r in rooms}
+        rooms = [{**by_id[rid], "floor": floor} for rid, floor in order]
         ctx = next(iter(self.decisions.values())).context.value if self.decisions else "home"
         return {
             "admin": admin,
@@ -805,6 +864,7 @@ class TemperaCoordinator:
                 "context": ctx,
                 "boiler_would_fire": self.boiler_would_fire,
                 "actual_boiler_on": self.actual_boiler_on,
+                "boiler_runs": self.boiler_runs(now),
                 "suggestion": self.last_suggestion,
                 "today": day.to_dict() if day else None,
                 "litres_today": self.litres_today(),
