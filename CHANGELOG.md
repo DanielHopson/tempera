@@ -19,8 +19,20 @@ Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch f
 
 ## 0.2.0 - 27 December 2026
 
-- Redesigned screens: rooms with graphs and hold until the next change, drag schedule, groups and settings.
+- Redesigned screens: Rooms, One room, Schedule, Groups and Settings.
+- Daily temperature graph per room with history and a prediction.
+- Hold a temperature until the next change, or skip a day's times.
+- Drag-to-set schedule, with times that can run overnight.
+- House defaults and room groups that share times, temperatures, who is home or heating settings.
+- Stays that repeat on chosen days, with skipped and extra dates.
 
 ## 0.1.0 - 27 December 2026
 
-- First release.
+First release.
+
+- Rooms from Home Assistant areas, with time ranges per day, bank holidays and presence.
+- Radiator valve control and boiler call, only once a valve has confirmed it is open.
+- Observe mode: decisions are shown and logged, nothing is changed.
+- Dashboard cards, per-person permissions, temperature limits and your own named modes.
+- Fault checks with a problem sensor.
+- Actions to read and change settings.
