@@ -1,5 +1,5 @@
 /* What both panels share: the shadow root, the header, the tabs and moving between pages. */
-import { esc } from "./tempera-lib.js?v=0.9.0";
+import { esc } from "./tempera-lib.js?v=0.9.1";
 
 export const TABS = [["rooms", "Rooms"], ["schedule", "Schedule"], ["modes", "Modes"], ["groups", "Floors & groups"], ["learning", "Learning"], ["settings", "Settings"]];
 

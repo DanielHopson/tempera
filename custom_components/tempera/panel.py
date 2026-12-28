@@ -14,7 +14,7 @@ STATIC_URL = f"/{DOMAIN}_static"
 JS_FILE = "tempera-panel.js"
 CARDS_FILE = "tempera-cards.js"
 MORE_CARDS_FILE = "tempera-cards-more.js"
-VERSION = "0.9.0"  # bump to bust the browser cache when the panel JS changes
+VERSION = "0.9.1"  # bump to bust the browser cache when the panel JS changes
 
 
 async def async_register(hass: "HomeAssistant") -> None:

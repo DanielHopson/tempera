@@ -595,3 +595,61 @@ export function houseMessage(button, root) {
   const [start, end] = [value("book-start"), value("book-end")];
   return start && end ? { type: "tempera/book_mode", mode: value("book-mode"), start, end } : null;
 }
+
+// ------------------------------------------------------------------ help
+
+const HELP = {
+  rooms: [
+    "− and + hold a temperature until the next scheduled change. Advance starts the next setting early. Boost is a short burst of heat.",
+    "The mode buttons change the whole house. One mode is on at a time, and Schedule is your normal week.",
+    "Give a mode an end time and rooms start warming early enough to be back on schedule. Book a mode to start and end it by itself.",
+  ],
+  schedule: [
+    "Choose what you are editing at the top. A room uses its own times, or its group's (if the group shares times), or the house defaults.",
+    "Each coloured block is a time with a temperature type. Outside the blocks the room uses \u201cRest of the day\u201d.",
+    "A mode can replace these times while it is on. The times here stay as they are.",
+  ],
+  modes: [
+    "\u201cWhole house\u201d is what every room does in this mode. Set a floor, group or room only where you want something different.",
+    "If more than one is set, a room beats its group, a group beats its floor, and a floor beats the whole house.",
+    "Anything the mode leaves unset comes from the mode it starts from, then the normal schedule.",
+    "Example: for a pet sitter, leave Whole house on the normal schedule and set only the empty bedrooms to frost.",
+  ],
+  groups: [
+    "Floors set the headings and the order rooms are shown in.",
+    "A group lets several rooms share settings. Choose what it shares. A room's own setting still wins.",
+    "Modes can set a whole floor or group at once.",
+  ],
+  learning: [
+    "Tempera measures how each room really warms and cools. It never turns the heating on to learn.",
+    "Suggest: you press Apply to use what it found. Auto: it applies small steps itself. Undo puts the last change back.",
+    "Relearn forgets what was learned. Learn from history starts from what Home Assistant still remembers.",
+  ],
+  settings: [
+    "Choose what the settings are for at the top: a room, a group, all rooms, or the boiler and house sensors.",
+    "A room's own setting wins over its group's, which wins over the house defaults.",
+    "Temperature types (the numbers behind comfort, eco and so on) are under House defaults.",
+  ],
+};
+
+/** The fold-away "How this works" box at the top of a page. */
+export function helpBox(page, open = false) {
+  const lines = HELP[page];
+  if (!lines) return "";
+  return `<details data-key="help:${page}" ${open ? "open" : ""}><summary>? How this works</summary><div class="body">${lines.map((l) => `<span class="muted">${esc(l)}</span>`).join("")}</div></details>`;
+}
+
+/** Redraw without closing what was opened or losing what was typed into a booking. */
+export function keepState(root, draw) {
+  const open = [...root.querySelectorAll("details[data-key]")].map((d) => [d.dataset.key, d.open]);
+  const typed = [...root.querySelectorAll('[data-house^="book-"]')].map((el) => [el.dataset.house, el.value]);
+  draw();
+  for (const [key, was] of open) {
+    const d = root.querySelector(`details[data-key="${key}"]`);
+    if (d) d.open = was;
+  }
+  for (const [name, value] of typed) {
+    const el = root.querySelector(`[data-house="${name}"]`);
+    if (el && value) el.value = value;
+  }
+}

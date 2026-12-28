@@ -3,6 +3,14 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.9.1 - 28 December 2026
+
+Help where you need it.
+
+- A "How this works" box on the Rooms, Schedule, Modes, Floors & groups, Learning and Settings screens.
+- Short hints under each choice on the Modes screen. "Everything else" is now called "Whole house".
+- Fixed: the "Book a mode" form no longer closes and empties itself when the screen updates.
+
 ## 0.9.0 - 28 December 2026
 
 Voice control, and house modes you make yourself.

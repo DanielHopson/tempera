@@ -3,11 +3,11 @@
  * - <tempera-admin-panel> : schedule, groups and settings for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.9.0";
-import { Base } from "./tempera-base.js?v=0.9.0";
-import { activeType, advanceLabel, headed, HOUSE_ACTIONS, houseControl, houseMessage,
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.9.1";
+import { Base } from "./tempera-base.js?v=0.9.1";
+import { activeType, advanceLabel, headed, HOUSE_ACTIONS, helpBox, houseControl, houseMessage, keepState,
   STYLE, addDays, cap, dayGraph, duration, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.9.0";
+} from "./tempera-lib.js?v=0.9.1";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
@@ -243,7 +243,7 @@ class TemperaHomePanel extends Base {
     const html = `<style>${STYLE}</style>${this._header("Tempera")}${nav}<main>${body}</main>`;
     if (html !== this._html) {
       this._html = html;
-      this.shadowRoot.innerHTML = html;
+      keepState(this.shadowRoot, () => { this.shadowRoot.innerHTML = html; });
     }
     this._menu();
   }
@@ -259,6 +259,7 @@ class TemperaHomePanel extends Base {
       ${h.suggestion ? `<div class="banner warn">${esc(h.suggestion)}</div>` : ""}
       <div class="between"><h2 style="margin:0;font-size:20px">${esc(now.toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" }))}</h2>
         <span class="muted">${h.outdoor == null ? "" : `Outside ${fmtSet(h.outdoor)}`}${h.context !== "home" ? ` · House ${esc(h.context)}` : ""}</span></div>
+      ${helpBox("rooms")}
       ${this._legend()}
       ${s.rooms.length ? headed(s.rooms, s.groups).map((h) => `${h.floor ? `<h2 style="margin:8px 0 0">${esc(h.floor)}</h2>` : ""}${h.group ? `<h3 style="margin:2px 0 0;font-size:14px;color:var(--primary-color)">${esc(h.group)}</h3>` : ""}${this._roomCard(h.room)}`).join("") : `<p class="muted">No rooms set up yet.${s.admin ? " Open Settings to add rooms." : ""}</p>`}`;
   }

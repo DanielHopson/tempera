@@ -1,15 +1,15 @@
 /* Schedule, Groups and Settings, plus the log, stats and access pages.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.9.0";
+import { Base } from "./tempera-base.js?v=0.9.1";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
   matchEntities, modeNames, moveRange, nearestType, newModeError, niceDay, normalise, ownValues, parseList,
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
-  stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
-} from "./tempera-lib.js?v=0.9.0";
-import { modeAction, modesPage, modeValue } from "./tempera-modes.js?v=0.9.0";
+  helpBox, stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
+} from "./tempera-lib.js?v=0.9.1";
+import { modeAction, modesPage, modeValue } from "./tempera-modes.js?v=0.9.1";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
@@ -1274,7 +1274,7 @@ export class TemperaAdminPanel extends Base {
       const page = { schedule: () => this._schedulePage(), modes: () => modesPage(this), groups: () => this._groupsPage(), learning: () => this._learningPage(), settings: () => this._settingsPage(), log: () => this._logPage(), stats: () => this._statsPage(), access: () => this._accessPage() }[this.page]();
       const save = this.dirty || this.busy
         ? `<div class="savebar"><button class="btn secondary" data-action="revert">Undo changes</button><button class="btn" data-action="save" ${this.busy ? "disabled" : ""}>${this.busy ? "Working…" : "Save"}</button></div>` : "";
-      body = msg + live + page + save;
+      body = msg + live + helpBox(this.page, this.open.has(`help:${this.page}`)) + page + save;
     }
     const tab = ["log", "stats", "access"].includes(this.page) ? "settings" : this.page;
     const y = window.scrollY;

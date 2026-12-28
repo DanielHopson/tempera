@@ -4,7 +4,7 @@
  * What may be changed, and within which limits, is enforced by the backend; this file only draws.
  */
 
-import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, typeColour } from "./tempera-lib.js?v=0.9.0";
+import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour } from "./tempera-lib.js?v=0.9.1";
 
 export const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -131,7 +131,9 @@ export class TemperaOverviewCard extends HTMLElement {
 
   /** Write the card. "Large" is for displays read from across a room. */
   _paint(html) {
-    this.shadowRoot.innerHTML = `<style>${this._style()}${this.config.size === "large" ? "ha-card{zoom:1.35}" : ""}</style>${html}`;
+    keepState(this.shadowRoot, () => {
+      this.shadowRoot.innerHTML = `<style>${this._style()}${this.config.size === "large" ? "ha-card{zoom:1.35}" : ""}</style>${html}`;
+    });
   }
   _style() { return STYLE; }
 

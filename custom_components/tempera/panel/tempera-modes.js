@@ -1,5 +1,5 @@
 /* The Modes page: add, copy, change and delete house modes. */
-import { clone, esc, modeNames, slugify } from "./tempera-lib.js?v=0.9.0";
+import { clone, esc, modeNames, slugify } from "./tempera-lib.js?v=0.9.1";
 
 const CONTEXT_LABEL = [["home", "At home"], ["away", "Away"], ["holiday", "On holiday"]];
 const WHO_LABEL = [["rooms", "Anyone who can change every room"], ["everyone", "Everyone"], ["admins", "Admins only"], ["people", "Chosen people"]];
@@ -31,12 +31,14 @@ function write(mode, scope, key, setting) {
 
 const kindOf = (s) => (!s ? "" : s.follow ? "follow" : s.ranges ? "ranges" : typeof s.target === "number" ? "temp" : `type:${s.target}`);
 
-function setting(panel, i, mode, scope, key, label) {
+function setting(panel, i, mode, scope, key, label, hint = "") {
   const s = read(mode, scope, key);
   const types = modeNames(panel.cfg).filter((t) => t !== "boost");
   const data = `data-pick="mode" data-i="${i}" data-scope="${scope}" data-key="${esc(key)}"`;
-  const unset = mode.base && mode.base !== "schedule" ? "Same as the mode it starts from" : scope === "house" ? "Normal schedule" : "Same as everything else";
-  const choices = [["", unset], ["follow", "Normal schedule"], ...types.map((t) => [`type:${t}`, `${t} all day`]), ["temp", "A set temperature"], ["ranges", "Its own times"]];
+  const based = mode.base && mode.base !== "schedule";
+  const unset = scope !== "house" && (mode.house || !based) ? "Same as whole house" : based ? "Same as the mode it starts from" : "Normal schedule";
+  // without a base, leaving the whole house unset already means the normal schedule
+  const choices = [["", unset], ...(unset === "Normal schedule" && s?.follow !== "schedule" ? [] : [["follow", "Normal schedule"]]), ...types.map((t) => [`type:${t}`, `${t} all day`]), ["temp", "A set temperature"], ["ranges", "Its own times"]];
   let extra = "";
   if (s && typeof s.target === "number") {
     extra = `<label class="f"><span>Temperature (°C)</span><input type="number" step="0.5" value="${s.target}" ${data} data-what="temp"></label>`;
@@ -50,19 +52,20 @@ function setting(panel, i, mode, scope, key, label) {
       + `<button class="link" data-action="addrow" data-i="${i}" data-scope="${scope}" data-key="${esc(key)}">+ Add a time</button>
         <label class="f"><span>Rest of the day</span>${pickType("base", s.base, -1)}</label>`;
   }
-  return `<label class="f"><span>${esc(label)}</span><select ${data} data-what="kind">${options(choices, kindOf(s))}</select></label>${extra}`;
+  return `<label class="f"><span>${esc(label)}</span><select ${data} data-what="kind">${options(choices, kindOf(s))}</select>${hint ? `<small>${esc(hint)}</small>` : ""}</label>${extra}`;
 }
 
 function modeCard(panel, mode, i) {
   const modes = panel.cfg.house_modes;
   const data = (what) => `data-pick="mode" data-i="${i}" data-what="${what}"`;
   const bases = [["schedule", "The normal schedule"], ...modes.filter((m) => m !== mode).map((m) => [m.id, m.name])];
-  const check = (what, on, text) => `<label class="f check"><input type="checkbox" ${data(what)} ${on ? "checked" : ""}><span>${esc(text)}</span></label>`;
+  const note = (text) => `<span class="muted">${esc(text)}</span>`;
+  const check = (what, on, text, hint) => `<div class="f"><label class="f check"><input type="checkbox" ${data(what)} ${on ? "checked" : ""}><span>${esc(text)}</span></label><small>${esc(hint)}</small></div>`;
   const who = Array.isArray(mode.who) ? "people" : mode.who || "rooms";
   const people = who !== "people" ? "" : (panel.users
     ? panel.users.filter((u) => !u.is_admin).map((u) => `<label class="f check"><input type="checkbox" ${data("person")} data-user="${esc(u.id)}" ${mode.who.includes(u.id) ? "checked" : ""}><span>${esc(u.name)}</span></label>`).join("")
     : `<span class="muted">Only a Home Assistant administrator can choose people.</span>`);
-  const set = (scope, key, label) => setting(panel, i, mode, scope, key, label);
+  const set = (scope, key, label, hint) => setting(panel, i, mode, scope, key, label, hint);
   const places = [
     ["floors", "Floors", floorsOf(panel)], ["groups", "Groups", panel.cfg.groups], ["rooms", "Rooms", panel.cfg.rooms],
   ].filter(([, , list]) => list.length).map(([scope, title, list]) => {
@@ -71,15 +74,16 @@ function modeCard(panel, mode, i) {
   }).join("");
   return panel._details(`mode:${mode.id}`, mode.name, `
     <label class="f"><span>Name</span><input type="text" value="${esc(mode.name)}" ${data("name")}></label>
-    <label class="f"><span>Starts from</span><select ${data("base")}>${options(bases, mode.base || "schedule")}</select></label>
-    ${set("house", "", "Everything else")}
+    <label class="f"><span>Starts from</span><select ${data("base")}>${options(bases, mode.base || "schedule")}</select><small>Anything this mode does not set comes from here</small></label>
+    ${set("house", "", "Whole house", "What every room does, unless its floor, group or room is set below")}
+    ${places ? note("A room beats its group, and a group beats its floor.") : ""}
     ${places}
-    <label class="f"><span>Temperature types use the values for</span><select ${data("context")}>${options(CONTEXT_LABEL, fromBase(modes, mode, "context", "home"))}</select></label>
-    ${check("ignore_presence", fromBase(modes, mode, "ignore_presence", false), "Ignore who is home")}
-    ${check("ready_for_end", mode.ready_for_end !== false, "Warm the house ready for the end time")}
-    ${check("nobody_home", mode.nobody_home, "Start when nobody is home")}
+    <label class="f"><span>Temperature types use the values for</span><select ${data("context")}>${options(CONTEXT_LABEL, fromBase(modes, mode, "context", "home"))}</select><small>Each type has a home, away and holiday temperature. This picks which one.</small></label>
+    ${check("ignore_presence", fromBase(modes, mode, "ignore_presence", false), "Ignore who is home", "Rooms follow this mode even when no one is detected in them")}
+    ${check("ready_for_end", mode.ready_for_end !== false, "Warm the house ready for the end time", "If you set an end time, rooms start early so they are warm by then")}
+    ${check("nobody_home", mode.nobody_home, "Start when nobody is home", "Only one mode can have this. It ends when someone is back.")}
     ${panel._pick("Linked switch", `house_modes.${i}.entity`, ["input_boolean", "switch", "binary_sensor"], { hint: "Optional. On starts the mode, off ends it. Tempera only flips it when Active." })}
-    <label class="f"><span>Who can switch it</span><select ${data("who")}>${options(WHO_LABEL, who)}</select></label>
+    <label class="f"><span>Who can switch it</span><select ${data("who")}>${options(WHO_LABEL, who)}</select><small>Only admins can change what a mode does</small></label>
     ${people}
     <div class="between">
       <button class="link" data-action="movemode" data-i="${i}" data-by="-1" ${i ? "" : "disabled"}>Move up</button>
@@ -89,7 +93,7 @@ function modeCard(panel, mode, i) {
 
 export function modesPage(panel) {
   const modes = (panel.cfg.house_modes ||= []);
-  return `<h2>Modes</h2><span class="muted">One mode is on at a time. Anything a mode leaves alone comes from the mode it starts from, then the normal schedule.</span>
+  return `<h2>Modes</h2><span class="muted">One mode is on at a time. Open one to change what it does.</span>
     ${modes.map((m, i) => modeCard(panel, m, i)).join("")}
     <button class="btn secondary" data-action="addmode">+ New mode</button>`;
 }
