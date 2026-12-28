@@ -27,6 +27,12 @@ Days: `mon`..`sun`, `bank_holiday`. Setting `mode` to `active` on the hub or a r
 `allow_active: true`. `permissions` replaces the whole list:
 `{"groups": {"Kids": ["<user id>"]}, "grants": [{"who": "group:Kids", "rooms": ["lounge"], "can": ["boost"]}]}`.
 
+## Quiet sensors
+
+Room settings (or `room_defaults`): `stale_after_min` (240), `stale_trv_after_min` (720),
+`quiet_warn_min` (1440). Extra fallback sensors: `"temp_source": {"kind": "thermometer",
+"entities": ["sensor.a"], "extra": ["sensor.b"]}`.
+
 ## Defaults, groups and repeating days
 
 `room_defaults` holds settings every room uses unless it sets its own. `groups` is a list; a room joins one

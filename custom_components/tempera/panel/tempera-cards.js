@@ -238,6 +238,7 @@ class TemperaOverviewCard extends HTMLElement {
         <span class="name">${esc(r.name)}<span class="chip ${esc(r.mode)}">${esc(r.mode === "setpoint" ? r.level || "set" : r.mode || "–")}</span></span>
         <span class="temp">${deg(r.current)}<small>→ ${deg(r.setpoint)}</small></span>
         <span class="sub">${r.demand ? `<span class="flame">Heating</span> · ` : ""}${esc(until)}</span>
+        ${r.source ? `<span class="sub">Temperature ${esc(r.source)}</span>` : ""}
         ${r.safety ? `<span class="sub err">⚠ ${esc(r.safety)}</span>` : ""}
       </${tag}>
       ${this.config.show_timeline === false ? "" : bar(r.plan, now)}

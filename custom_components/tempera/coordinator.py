@@ -37,6 +37,7 @@ from .engine.room import (
     start_override,
 )
 from .engine.slope import SlopeTracker
+from .engine.sources import Offsets, Reading, Sensor, choose
 from .engine.watchdog import RoomWatch, WatchdogConfig, check_boiler, check_room
 from .ha_services import make_check_workday, make_do_call, make_get_forecast
 
@@ -82,6 +83,9 @@ class TemperaCoordinator:
         self._check_workday = make_check_workday(hass)
         self._get_forecast = make_get_forecast(hass)
         self.decisions: dict[str, Decision] = {}
+        self.readings: dict[str, Reading] = {}
+        self.offsets = Offsets({k: list(v) for k, v in runtime.get("offsets", {}).items()})
+        self._learned_at: dict[str, Any] = {}
         self.boiler_would_fire = False
         self.actual_boiler_on: bool | None = None
         self.last_refresh = None
@@ -141,6 +145,7 @@ class TemperaCoordinator:
         ids = {e for e in (h.outdoor_entity, h.workday_entity, h.long_absence_entity, h.anyone_home_entity, h.holiday_entity, self.config.boiler.switch_entity) if e}
         for cfg, b in self.config.rooms.values():
             ids.update(b.temp_entities)
+            ids.update(b.temp_extra)
             ids.update(b.window_entities)
             ids.update(t.climate_id for t in b.trvs)
             ids.update(t.opening_number for t in b.trvs if t.opening_number)  # valve confirmed: react at once
@@ -196,24 +201,44 @@ class TemperaCoordinator:
         ts = getattr(st, "last_reported", None) or st.last_updated
         return (now - ts).total_seconds() / 60.0
 
-    def _room_temperature(self, b: RoomBinding, now) -> tuple[float | None, float | None, float | None]:
-        """(temperature, sensor age in minutes, fallback temperature from the TRVs)."""
-        trv_temps, trv_ages = [], []
-        for t in b.trvs:
-            st = self._state(t.climate_id)
-            if st is not None and st.state not in UNAVAILABLE:
-                cur = st.attributes.get("current_temperature")
-                if isinstance(cur, (int, float)):
-                    trv_temps.append(float(cur))
-                    trv_ages.append(self._age_min(st, now))
-        trv_avg = sum(trv_temps) / len(trv_temps) if trv_temps else None
-        if b.temp_kind == "thermometer" and b.temp_entities:
-            st = self._state(b.temp_entities[0])
-            return self._num(b.temp_entities[0]), self._age_min(st, now), trv_avg
-        if b.temp_kind == "trv" or (b.temp_kind == "needs_sensor" and trv_avg is not None):
-            ages = [a for a in trv_ages if a is not None]
-            return trv_avg, (min(ages) if ages else None), None
-        return None, None, trv_avg
+    def _sensor(self, entity_id: str, rcfg, now, valve: bool = False) -> Sensor | None:
+        """One temperature source, or None when it is unavailable or has no number."""
+        st = self._state(entity_id)
+        if st is None or st.state in UNAVAILABLE:
+            return None
+        climate = entity_id.startswith("climate.")
+        if climate:
+            value = st.attributes.get("current_temperature")
+            if not isinstance(value, (int, float)):
+                return None
+        else:
+            value = self._num(entity_id)
+            if value is None:
+                return None
+        limit = rcfg.stale_trv_after_min if climate or valve else rcfg.stale_after_min
+        return Sensor(entity_id, float(value), self._age_min(st, now), limit, valve)
+
+    def _room_temperature(self, rid: str, rcfg, b: RoomBinding, now) -> Reading:
+        has_thermometer = b.temp_kind == "thermometer" and bool(b.temp_entities)
+        thermometer = self._sensor(b.temp_entities[0], rcfg, now) if has_thermometer else None
+        backups = [s for t in b.trvs if (s := self._sensor(t.climate_id, rcfg, now, valve=True))]
+        known = {t.climate_id for t in b.trvs} | set(b.temp_entities[:1] if has_thermometer else ())
+        backups += [s for e in b.temp_extra if e not in known and (s := self._sensor(e, rcfg, now))]
+
+        corrections: dict[str, float] = {}
+        if has_thermometer:
+            valve = self._actual_valve(b)
+            valve_open = valve is not None and valve > 0
+            last = self._learned_at.get(rid)
+            if thermometer and thermometer.fresh and last:
+                for s in backups:
+                    if s.fresh:
+                        self.offsets.learn(rid, s.entity_id, valve_open, s.value - thermometer.value,
+                                           (now - last).total_seconds() / 60.0)
+            self._learned_at[rid] = now
+            corrections = {s.entity_id: self.offsets.get(rid, s.entity_id, valve_open) for s in backups}
+        return choose(thermometer, backups, corrections,
+                      has_thermometer=has_thermometer, warn_after_min=rcfg.quiet_warn_min)
 
     # ------------------------------------------------------------ the refresh
 
@@ -244,7 +269,9 @@ class TemperaCoordinator:
 
         rooms: dict[str, tuple[Any, RoomInputs, RoomState]] = {}
         for rid, (rcfg, b) in cfg.rooms.items():
-            cur, age, fallback = self._room_temperature(b, now)
+            reading = self._room_temperature(rid, rcfg, b, now)
+            self.readings[rid] = reading
+            cur = reading.value
             tracker = self._slopes.setdefault(rid, SlopeTracker())
             tracker.add(now, cur)
             presence = {}
@@ -261,8 +288,7 @@ class TemperaCoordinator:
                 bank_holiday_yesterday=bh_yesterday,
                 long_absence=long_absence,
                 slope_per_hour=tracker.slope_per_hour(),
-                sensor_age_min=age,
-                fallback_temp=fallback,
+                sensor_note=reading.note,
                 window_open=any(self._is_on(w, False) for w in b.window_entities),
             )
             rooms[rid] = (rcfg, inp, self.room_states.get(rid, RoomState()))
@@ -464,6 +490,13 @@ class TemperaCoordinator:
         self.storage.config["tempera_config"] = raw
         self.storage.config["rev"] = self.storage.config.get("rev", 0) + 1
 
+    def source_label(self, rid: str) -> str | None:
+        """Where the room temperature comes from, when it is not the usual place."""
+        reading = self.readings.get(rid)
+        if reading is None or reading.source in ("thermometer", "valves", "none"):
+            return None
+        return "from backup sensors" if reading.source == "backup" else "last reading"
+
     def next_change(self, rid: str, now) -> float | None:
         rcfg = self.config.rooms[rid][0]
         today = now.date()
@@ -609,6 +642,7 @@ class TemperaCoordinator:
             "boiler": self.boiler_state.to_dict(),
             "watch": {rid: w.to_dict() for rid, w in self.watch.items()},
             "health": self.health.to_dict(),
+            "offsets": self.offsets.data,
             "boiler_stall": self._boiler_stall,
         }
         await self.storage.async_save_config()
@@ -751,6 +785,7 @@ class TemperaCoordinator:
                     "name": rcfg.name,
                     "room_mode": b.mode,
                     "current": d.numbers.get("current") if d else None,
+                    "source": self.source_label(rid),
                     "setpoint": d.setpoint if d else None,
                     "mode": d.mode.value if d else None,
                     "demand": d.demand if d else False,

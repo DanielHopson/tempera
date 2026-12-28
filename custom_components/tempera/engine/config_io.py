@@ -36,6 +36,7 @@ class RoomBinding:
     trvs: tuple[TrvConfig, ...] = ()
     temp_kind: str = "needs_sensor"  # thermometer | trv | needs_sensor
     temp_entities: tuple[str, ...] = ()
+    temp_extra: tuple[str, ...] = ()  # further sensors to fall back on, besides the TRVs
     window_entities: tuple[str, ...] = ()
     # While the hub is Active but this room is still Observe (being migrated), the room's demand comes
     # from this entity instead: a climate (hvac_action heating) or a switch/binary sensor/boolean (on).
@@ -78,7 +79,8 @@ SHARED = {
     "heating": (
         "minutes_per_degree", "dead_time_minutes", "trickle_enabled", "tolerance_lower", "tolerance_upper",
         "coast_margin", "coef_int", "coef_ext", "valve_policy", "call_open_pct", "min_open_pct", "min_open_trvs",
-        "valve_limits", "window_open_delay_min", "window_close_delay_min", "stale_after_min", "default_on_percent",
+        "valve_limits", "window_open_delay_min", "window_close_delay_min", "stale_after_min", "stale_trv_after_min", "quiet_warn_min",
+        "default_on_percent",
     ),
 }
 INHERITABLE = tuple(k for keys in SHARED.values() for k in keys)
@@ -180,6 +182,15 @@ def _stay_dict(s: StayRule) -> dict[str, Any]:
     }
 
 
+def _minutes(raw: dict[str, Any], key: str, default: float) -> float:
+    value = raw.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ValueError(f"{raw.get('name', raw.get('id'))}: {key} must be a number of minutes above 0")
+    return float(value)
+
+
 def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
     rid = raw["id"]
     old = {"schedule", "steps"} & set(raw)
@@ -229,7 +240,9 @@ def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
         unoccupied_mode=RoomMode(raw.get("unoccupied_mode", "eco")),
         window_open_delay_min=raw.get("window_open_delay_min", 3.0),
         window_close_delay_min=raw.get("window_close_delay_min", 1.0),
-        stale_after_min=raw.get("stale_after_min", 60.0),
+        stale_after_min=_minutes(raw, "stale_after_min", 240.0),
+        stale_trv_after_min=_minutes(raw, "stale_trv_after_min", 720.0),
+        quiet_warn_min=_minutes(raw, "quiet_warn_min", 1440.0),
         default_on_percent=raw.get("default_on_percent", 10.0),
     )
     temp = raw.get("temp_source", {})
@@ -242,6 +255,7 @@ def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
         ),
         temp_kind=temp.get("kind", "needs_sensor"),
         temp_entities=tuple(temp.get("entities", [])),
+        temp_extra=tuple(temp.get("extra", [])),
         window_entities=tuple(raw.get("windows", [])),
         legacy_demand_entity=raw.get("legacy_demand_entity"),
         group=raw.get("group"),
@@ -262,7 +276,8 @@ def full_room_dict(cfg: RoomConfig, b: RoomBinding) -> dict[str, Any]:
             {"climate": t.climate_id, "opening_number": t.opening_number, "closing_number": t.closing_number}
             for t in b.trvs
         ],
-        "temp_source": {"kind": b.temp_kind, "entities": list(b.temp_entities)},
+        "temp_source": {"kind": b.temp_kind, "entities": list(b.temp_entities),
+                        **({"extra": list(b.temp_extra)} if b.temp_extra else {})},
         "windows": list(b.window_entities),
         "legacy_demand_entity": b.legacy_demand_entity,
         "ranges": ranges_to_dict(cfg.ranges),
@@ -294,6 +309,8 @@ def full_room_dict(cfg: RoomConfig, b: RoomBinding) -> dict[str, Any]:
         "window_open_delay_min": cfg.window_open_delay_min,
         "window_close_delay_min": cfg.window_close_delay_min,
         "stale_after_min": cfg.stale_after_min,
+        "stale_trv_after_min": cfg.stale_trv_after_min,
+        "quiet_warn_min": cfg.quiet_warn_min,
         "default_on_percent": cfg.default_on_percent,
     }
     if cfg.presence:

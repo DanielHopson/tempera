@@ -241,7 +241,10 @@ class RoomConfig:
     unoccupied_mode: RoomMode = RoomMode.ECO
     window_open_delay_min: float = 3.0
     window_close_delay_min: float = 1.0
-    stale_after_min: float = 60.0
+    # quiet for longer than this and the backups are used instead (see engine/sources.py)
+    stale_after_min: float = 240.0
+    stale_trv_after_min: float = 720.0
+    quiet_warn_min: float = 1440.0  # flag a main sensor that has said nothing for this long
     default_on_percent: float = 10.0  # valve % used when no usable temperature is available
 
 
@@ -260,8 +263,7 @@ class RoomInputs:
     bank_holiday_yesterday: bool = False
     long_absence: bool = False
     slope_per_hour: float | None = None
-    sensor_age_min: float | None = None
-    fallback_temp: float | None = None  # e.g. the TRV's own reading when the thermometer is stale
+    sensor_note: str | None = None  # a sensor problem worth showing (from engine/sources.py)
     window_open: bool = False
     forecast_outdoor: float | None = None
     forecast_high: float | None = None
@@ -544,7 +546,7 @@ def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: Room
             rise = mins
 
     out = inp.outdoor_temp
-    cur = inp.current_temp if inp.current_temp is not None else inp.fallback_temp
+    cur = inp.current_temp
     lead = 0.0
     pre = coast = False
     eff_spec, eff = spec, target
@@ -695,7 +697,7 @@ def decide(
         "lead_minutes": round(w.lead, 1),
     }
     out = inp.outdoor_temp
-    cur = inp.current_temp if inp.current_temp is not None else inp.fallback_temp
+    cur = inp.current_temp
     state = _window_state(cfg, inp, state, now)
 
     # Boost: holds for its period, then the schedule resumes.
@@ -759,34 +761,27 @@ def decide(
         valve = _fallback_valve(cfg) if demand else 0.0
         safety_note = "no usable room temperature"
     else:
-        stale = inp.sensor_age_min is not None and inp.sensor_age_min > cfg.stale_after_min
-        if stale and inp.current_temp is not None and inp.fallback_temp is None:
-            demand = mode not in (RoomMode.ECO, RoomMode.FROST)
-            valve = _fallback_valve(cfg) if demand else 0.0
-            safety_note = f"room sensor stale for {inp.sensor_age_min:.0f} min"
+        low = setpoint - cfg.tolerance_lower
+        high = setpoint + cfg.tolerance_upper
+        if cur < low:
+            demand = True
+        elif cur >= high:
+            demand = False
         else:
-            low = setpoint - cfg.tolerance_lower
-            high = setpoint + cfg.tolerance_upper
-            if cur < low:
-                demand = True
-            elif cur >= high:
-                demand = False
-            else:
-                demand = state.demand  # inside the band: keep doing what we were doing
-            if (
-                demand
-                and cfg.coast_margin > 0
-                and inp.slope_per_hour is not None
-                and inp.slope_per_hour > 0
-                and cur + cfg.coast_margin >= setpoint
-            ):
-                demand, early_stop = False, True
-            if demand:
-                tpi = _clamp(cfg.coef_int * (setpoint - cur) + cfg.coef_ext * (setpoint - out), 0.0, 1.0)
-                numbers["tpi"] = round(tpi, 3)
-                valve = cfg.call_open_pct if cfg.valve_policy == "decisive" else tpi * 100.0
-            if stale:
-                safety_note = f"room sensor stale for {inp.sensor_age_min:.0f} min, using fallback reading"
+            demand = state.demand  # inside the band: keep doing what we were doing
+        if (
+            demand
+            and cfg.coast_margin > 0
+            and inp.slope_per_hour is not None
+            and inp.slope_per_hour > 0
+            and cur + cfg.coast_margin >= setpoint
+        ):
+            demand, early_stop = False, True
+        if demand:
+            tpi = _clamp(cfg.coef_int * (setpoint - cur) + cfg.coef_ext * (setpoint - out), 0.0, 1.0)
+            numbers["tpi"] = round(tpi, 3)
+            valve = cfg.call_open_pct if cfg.valve_policy == "decisive" else tpi * 100.0
+        safety_note = inp.sensor_note
 
     if valve > 0:
         valve = max(valve, cfg.min_open_pct)

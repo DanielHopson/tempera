@@ -3,11 +3,11 @@
  * - <tempera-admin-panel> : schedule, groups and settings for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.2.0";
-import { Base } from "./tempera-base.js?v=0.2.0";
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.3.0";
+import { Base } from "./tempera-base.js?v=0.3.0";
 import {
   STYLE, addDays, cap, dayGraph, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.2.0";
+} from "./tempera-lib.js?v=0.3.0";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
@@ -273,7 +273,7 @@ class TemperaHomePanel extends Base {
       <div class="between">
         <div style="min-width:0;flex:1"><button class="name" data-action="open" data-room="${esc(r.id)}">${esc(r.name)} ›</button>
           <div class="muted ${r.demand ? "hot" : ""}">${esc(roomStatus(r, this._now))}${this._state.hub.mode === "active" && !live ? " · watching only" : ""}</div></div>
-        <span class="big">${fmtTemp(r.current)}</span>
+        <span class="big">${fmtTemp(r.current)}</span>${r.source ? `<span class="muted">${esc(r.source)}</span>` : ""}
         <div class="wrap" style="flex-wrap:nowrap;gap:4px">${this._nudgers(r)}</div>
       </div>
       ${warnings(r).map((w) => `<div class="alert" role="status">${esc(w)}</div>`).join("")}

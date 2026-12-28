@@ -1,14 +1,14 @@
 /* Schedule, Groups and Settings, plus the log, stats and access pages.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.2.0";
+import { Base } from "./tempera-base.js?v=0.3.0";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
   matchEntities, modeNames, moveRange, nearestType, newModeError, niceDay, normalise, ownValues, parseList,
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
-} from "./tempera-lib.js?v=0.2.0";
+} from "./tempera-lib.js?v=0.3.0";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
@@ -31,7 +31,9 @@ const ADVANCED = [
     ["min_open_trvs", "Valves that must be open to call the boiler", "number", 1, "0 means all of them"],
     ["window_open_delay_min", "Pause after a window opens (min)", "number", 0.5],
     ["window_close_delay_min", "Resume after it closes (min)", "number", 0.5],
-    ["stale_after_min", "Thermometer is stale after (min)", "number", 5],
+    ["stale_after_min", "Room sensor is quiet after (min)", "number", 30, "Then the valves and extra sensors are used"],
+    ["stale_trv_after_min", "Radiator valve is quiet after (min)", "number", 30],
+    ["quiet_warn_min", "Warn when no new reading for (min)", "number", 60],
     ["default_on_percent", "Valve % with no temperature", "number", 5],
     ["coef_int", "TPI inside coefficient", "number", 0.01],
     ["coef_ext", "TPI outside coefficient", "number", 0.01],
@@ -877,6 +879,7 @@ export class TemperaAdminPanel extends Base {
       ${this._f("Area", p("area_id"), { hint: "From Home Assistant areas" })}
       ${this._f("Temperature comes from", p("temp_source.kind"), { type: "select", options: [["thermometer", "A thermometer"], ["trv", "The valves"], ["needs_sensor", "Not set up"]] })}
       ${this._pick("Sensors or valves to read", p("temp_source.entities"), ["sensor", "climate"], { multi: true, deviceClass: "temperature" })}
+      ${this._pick("Extra sensors to fall back on", p("temp_source.extra"), ["sensor", "climate"], { multi: true, deviceClass: "temperature", hint: "Optional. Used with the valves when the main sensor goes quiet" })}
       ${this._pick("Window and door sensors", p("windows"), ["binary_sensor", "input_boolean"], { multi: true, hint: "Optional" })}
       ${trvs || `<span class="muted">No radiator valves: this room asks the boiler for heat directly.</span>`}
       <button class="btn secondary" data-action="addtrv">Add a radiator valve</button>

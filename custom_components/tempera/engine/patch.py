@@ -18,7 +18,7 @@ SECTIONS = ("hub", "params", "boiler", "driver")
 CONTEXT_KEYS = ("home", "away", "holiday")
 FIXED_KEYS = {
     "presence": ("sources", "match"),
-    "temp_source": ("kind", "entities"),
+    "temp_source": ("kind", "entities", "extra"),
     "stay_rule": ("anchor", "period_days", "days", "every_weeks", "first_day_evening_only",
                   "last_day_morning_only", "bank_holidays", "skip", "extra"),
 }
