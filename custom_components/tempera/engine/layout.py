@@ -28,3 +28,14 @@ def arrange(rooms, floors, ha_floors, area_floor) -> list[tuple[str, str | None]
         i, name = place.get(fid, (len(shown), None))
         out.append((i, n, rid, name))
     return [(rid, name) for _i, _n, rid, name in sorted(out, key=lambda x: x[:2])]
+
+
+def floor_members(rooms, floors, ha_floors, area_floor) -> list[tuple[str, str, list[str]]]:
+    """(floor id, name, room ids) for each floor that has a room, from [(room id, area id, floor)]."""
+    out = []
+    for f in (floors or ha_floors):
+        members = [rid for rid, area, floor in rooms
+                   if (area_floor.get(area) if floor is None else floor) == f["id"]]
+        if members:
+            out.append((f["id"], f["name"], members))
+    return out

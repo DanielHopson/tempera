@@ -4,6 +4,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .const import DOMAIN
+from .engine.entities import room_key
+from .registry import device_info
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -11,26 +13,28 @@ if TYPE_CHECKING:
 
 
 async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry", async_add_entities) -> None:
+    from homeassistant.util import slugify
     from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
     from homeassistant.const import UnitOfTemperature
-    from homeassistant.helpers.device_registry import DeviceInfo
 
     coord = hass.data[DOMAIN][entry.entry_id]
 
     class Base(SensorEntity):
         _attr_should_poll = False
 
-        def __init__(self, key: str, name: str) -> None:
+        def __init__(self, key: str, name: str, device=None) -> None:
             self._attr_unique_id = f"{DOMAIN}_{key}"
             self._attr_name = f"Tempera {name}"
-            self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, "hub")}, name="Tempera", manufacturer="Tempera")
+            # keep ids as sensor.tempera_..., without the area Home Assistant would put in front
+            self.entity_id = f"sensor.{slugify(self._attr_name)}"
+            self._attr_device_info = device or device_info(hass)
 
         async def async_added_to_hass(self) -> None:
             self.async_on_remove(coord.async_add_listener(self.async_write_ha_state))
 
     class RoomMode(Base):
         def __init__(self, rid: str, name: str) -> None:
-            super().__init__(f"{rid}_mode", f"{name} mode")
+            super().__init__(room_key(rid, "mode"), f"{name} mode", device_info(hass, coord, rid))
             self._rid = rid
 
         @property
@@ -51,7 +55,7 @@ async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry", async_a
         _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
 
         def __init__(self, rid: str, name: str) -> None:
-            super().__init__(f"{rid}_setpoint", f"{name} setpoint")
+            super().__init__(room_key(rid, "setpoint"), f"{name} setpoint", device_info(hass, coord, rid))
             self._rid = rid
 
         @property

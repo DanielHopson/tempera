@@ -34,9 +34,9 @@ def day_plan(
             when = datetime.combine(d, time(start // 60, start % 60))
             workday = not (bank_holiday and d.weekday() < 5)
             if not stay_active(cfg.stay_rule, when, workday, next_bank_holiday, prev_bank_holiday):
-                away = resolve_temp(cfg, hub, cfg.unoccupied_mode.value, Context.HOME)
+                away = resolve_temp(cfg, hub, cfg.unoccupied_mode, Context.HOME)
                 if away < temp:
-                    temp, name = away, cfg.unoccupied_mode.value
+                    temp, name = away, cfg.unoccupied_mode
         if cfg.max_temp is not None:
             temp = min(temp, cfg.max_temp)
         if not out or out[-1][1:] != [temp, name]:

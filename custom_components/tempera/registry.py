@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .const import DOMAIN
+from .engine.entities import expected, room_device, zone_device
 from .engine.discovery import AreaInfo, DeviceInfo, EntityInfo, RoomCandidate, discover
 
 if TYPE_CHECKING:
@@ -103,3 +105,38 @@ def rooms_from_discovery(hass: "HomeAssistant", ignore: set[str], include_unsugg
         if c.temp_source.kind.value == "needs_sensor":
             warnings.append(f"{c.name}: needs a temperature sensor")
     return rooms, warnings
+
+
+def device_info(hass: "HomeAssistant", coord=None, room_id: str | None = None, zone: tuple | None = None):
+    """The device an entity belongs to: the house, one room, or one group or floor."""
+    from homeassistant.helpers import area_registry as ar
+    from homeassistant.helpers.device_registry import DeviceInfo
+
+    hub = (DOMAIN, "hub")
+    if room_id is not None:
+        cfg, binding = coord.config.rooms[room_id]
+        area = ar.async_get(hass).async_get_area(binding.area_id) if binding.area_id else None
+        extra = {"suggested_area": area.name} if area else {}
+        return DeviceInfo(identifiers={(DOMAIN, room_device(room_id))}, name=f"Tempera {cfg.name}",
+                          manufacturer="Tempera", model="Room", via_device=hub, **extra)
+    if zone is not None:
+        kind, zone_id, name = zone
+        return DeviceInfo(identifiers={(DOMAIN, zone_device(kind, zone_id))}, name=f"Tempera {name} {kind}",
+                          manufacturer="Tempera", model=kind.title(), via_device=hub)
+    return DeviceInfo(identifiers={hub}, name="Tempera", manufacturer="Tempera")
+
+
+def remove_stale(hass: "HomeAssistant", entry_id: str, coord) -> None:
+    """Remove the entities and devices of rooms, groups and floors that are gone."""
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    keys, devices = expected(coord.config.rooms, coord.zones())
+    entities = er.async_get(hass)
+    for item in er.async_entries_for_config_entry(entities, entry_id):
+        if item.unique_id.removeprefix(f"{DOMAIN}_") not in keys:
+            entities.async_remove(item.entity_id)
+    registry = dr.async_get(hass)
+    for device in dr.async_entries_for_config_entry(registry, entry_id):
+        if not any(domain == DOMAIN and key in devices for domain, key in device.identifiers):
+            registry.async_update_device(device.id, remove_config_entry_id=entry_id)

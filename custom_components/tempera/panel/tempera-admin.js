@@ -1,18 +1,18 @@
 /* Schedule, Groups and Settings, plus the log, stats and access pages.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.6.0";
+import { Base } from "./tempera-base.js?v=0.7.0";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
   matchEntities, modeNames, moveRange, nearestType, newModeError, niceDay, normalise, ownValues, parseList,
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
-} from "./tempera-lib.js?v=0.6.0";
+} from "./tempera-lib.js?v=0.7.0";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
-const PLOT = 240, LOW = 8, HIGH = 26, PAD = 8.7; // plot height, temperature range, side padding in %
+const PLOT = 240, PAD = 8.7; // plot height, side padding in %
 
 /** [key, label, type, step, hint] */
 const ADVANCED = [
@@ -46,7 +46,7 @@ const ADVANCED = [
   ["Who is home", "presence", [
     ["presence_on_delay_min", "Count as here after (min)", "number", 1],
     ["presence_off_delay_min", "Still count as here after leaving (min)", "number", 1],
-    ["unoccupied_mode", "When nobody is home", "select", ["eco", "frost"]],
+    ["unoccupied_mode", "When nobody is home", "select", "types"],
   ]],
 ];
 const VALVE_MODES = [...MODES, "trickle", "setpoint"];
@@ -355,7 +355,7 @@ export class TemperaAdminPanel extends Base {
         const used = roomsUsing(this.cfg, d.name);
         if (used.length) { this.msg = { kind: "err", text: `${d.name} is used by ${used.join(", ")}. Change those times first.` }; break; }
         delete this.cfg.params.house_temps[d.name];
-        for (const s of [this.cfg.room_defaults, ...this.cfg.groups.map((g) => g.settings), ...this.cfg.rooms]) delete s?.temp_overrides?.[d.name];
+        for (const s of [this.cfg.room_defaults, ...this.cfg.groups.map((g) => g.settings), ...this.cfg.rooms]) { delete s?.temp_overrides?.[d.name]; delete s?.valve_limits?.[d.name]; }
         break;
       }
       // floors and order
@@ -662,11 +662,24 @@ export class TemperaAdminPanel extends Base {
     this._writeList(moveRange(list, this.sel, start, end));
   }
 
+  /** The schedule's temperature scale: 8 to 26°, widened to fit every type in use. */
+  get _scale() {
+    const temps = Object.values(this.cfg.params.house_temps || {}).map((t) => t.home);
+    for (const s of [this.cfg.room_defaults, ...this.cfg.groups.map((g) => g.settings), ...this.cfg.rooms]) {
+      temps.push(...Object.values(s?.temp_overrides || {}).map((t) => t.home));
+      temps.push(...Object.values(s?.ranges || {}).flat().map((x) => x[2]).concat(s?.base));
+    }
+    const used = temps.filter((t) => typeof t === "number");
+    return [Math.max(4, Math.min(8, ...used.map((t) => Math.floor(t) - 2))),
+      Math.min(30, Math.max(26, ...used.map((t) => Math.ceil(t) + 2)))];
+  }
+
   /** Where each piece of one block sits. */
   _geometry(block, selected, values) {
     const [, z0, z1] = ZOOMS[this.zoom];
     const px = (m) => PAD + ((m - z0) / (z1 - z0)) * (100 - 2 * PAD);
     const temp = typeTemp(this.cfg, values, block.t);
+    const [LOW, HIGH] = this._scale;
     const top = PLOT - ((Math.max(LOW, Math.min(HIGH, temp)) - LOW) / (HIGH - LOW)) * PLOT;
     const wraps = block.e > 1440;
     const left = px(block.s), right = px(Math.min(1440, block.e)), end = px(wraps ? block.e - 1440 : block.e);
@@ -698,6 +711,7 @@ export class TemperaAdminPanel extends Base {
     const types = scheduleTypes(this.cfg);
     let axis = null, next = list;
     this.sel = i;
+    const [LOW, HIGH] = this._scale;
     const move = (ev) => {
       const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
       if (!axis && Math.abs(dx) + Math.abs(dy) > 8) axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
@@ -748,6 +762,7 @@ export class TemperaAdminPanel extends Base {
 
   _timeline(list, values) {
     const [, z0, z1] = ZOOMS[this.zoom];
+    const [LOW, HIGH] = this._scale;
     const y = (t) => PLOT - ((t - LOW) / (HIGH - LOW)) * PLOT;
     const axis = [24, 20, 16, 12].map((t) => `<span style="top:${y(t)}px">${t}°</span>`).join("");
     const blocks = list.map((block, i) => {
@@ -874,7 +889,7 @@ export class TemperaAdminPanel extends Base {
     const attrs = `data-set="${key}" data-scope="${esc(scope.key)}" data-type="${type === "number" ? "number" : "text"}" ${own || house ? "" : "disabled"}`;
     let control;
     if (type === "bool") control = `<input type="checkbox" ${attrs} ${value ? "checked" : ""} aria-label="${esc(label)}">`;
-    else if (type === "select") control = `<select ${attrs}>${step.map((o) => `<option ${o === value ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+    else if (type === "select") control = `<select ${attrs}>${(step === "types" ? scheduleTypes(this.cfg) : step).map((o) => `<option ${o === value ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
     else control = `<input type="number" step="${step}" ${attrs} value="${value ?? ""}" style="width:96px">`;
     const note = type === "select" ? hint : typeof hint === "string" ? hint : "";
     let from, action = "";
@@ -903,7 +918,7 @@ export class TemperaAdminPanel extends Base {
       ${modeNames(this.cfg).map((m) => `<tr><td>${esc(m)}</td>${CONTEXTS.map((c) => `<td><input ${attrs(`temp_overrides.${m}.${c}`)} step="0.5" value="${values.temp_overrides?.[m]?.[c] ?? ""}" placeholder="${house[m]?.[c] ?? ""}"></td>`).join("")}</tr>`).join("")}</table>
       ${scope.target.temp_overrides !== undefined ? `<button class="link" data-action="usedefault" data-scope="${esc(scope.key)}" data-key="temp_overrides">Use the defaults</button>` : ""}`;
     const limits = `<span class="muted">Valve % limits while open. Blank: none.</span><table><tr><th>Mode</th><th>Min %</th><th>Max %</th></tr>
-      ${VALVE_MODES.map((m) => `<tr><td>${m}</td>${[0, 1].map((n) => `<td><input ${attrs(`valve_limits.${m}.${n}`)} min="0" max="100" value="${values.valve_limits?.[m]?.[n] ?? ""}"></td>`).join("")}</tr>`).join("")}</table>`;
+      ${[...modeNames(this.cfg), "trickle", "setpoint"].map((m) => `<tr><td>${m}</td>${[0, 1].map((n) => `<td><input ${attrs(`valve_limits.${m}.${n}`)} min="0" max="100" value="${values.valve_limits?.[m]?.[n] ?? ""}"></td>`).join("")}</tr>`).join("")}</table>`;
     const shares = (c) => scope.kind !== "group" || scope.group.share.includes(c);
     return `${sections}${shares("temperatures") ? this._details("overrides", "Different temperatures here", overrides) : ""}
       ${shares("heating") ? this._details("limits", "Valve limits by type", limits) : ""}`;
@@ -1068,6 +1083,27 @@ export class TemperaAdminPanel extends Base {
       ${num("Burner litres per hour", h("oil_litres_per_hour"), 0.1, "For the oil estimate")}
       ${this._f("Ignore integrations", h("ignore_platforms"), { type: "list", hint: "Their entities are never offered as valves or thermometers" })}
       ${num("Keep the log for (days)", h("event_retention_days"))}`)}
+    ${this._details("checks", "Fault checks and suggestions", `
+      ${num("Valve not responding after (min)", "health.offline_minutes")}
+      ${num("Count a valve as open from (%)", "health.open_pct")}
+      ${num("Count a valve as shut up to (%)", "health.shut_pct")}
+      ${num("Stuck valve: room over target by (°C)", "health.above_target", 0.1)}
+      ${num("…for this long (min)", "health.above_minutes")}
+      ${num("Judge warming over (min)", "health.window_minutes")}
+      ${num("…if the boiler ran this share of it (0 to 1)", "health.boiler_share", 0.1)}
+      ${num("Passing valve: warms by at least (°C)", "health.passing_rise", 0.1)}
+      ${num("Not warming: rises by less than (°C)", "health.min_rise", 0.1)}
+      ${num("Start timing again after a gap of (min)", "health.max_gap_minutes")}
+      ${num("Stall: calling this long with no rise (min)", "watchdog.stall_minutes")}
+      ${num("Stall: temperature must rise within (min)", "watchdog.rise_window_min")}
+      ${num("Stall: by at least (°C)", "watchdog.min_rise", 0.1)}
+      ${num("Stall: valves open under (%)", "watchdog.stalled_valve_pct")}
+      ${num("Valve differs from what was asked by (%)", "watchdog.mismatch_points")}
+      ${num("…for this long (min)", "watchdog.mismatch_minutes")}
+      ${this._f("Boiler cycling suggestions", "antibounce.mode", { type: "select", options: [["suggest", "On"], ["off", "Off"]] })}
+      ${num("Look back over (hours)", "antibounce.window_hours", 0.5)}
+      ${num("Suggest after this many short gaps", "antibounce.trigger_count")}
+      ${num("A gap is short under (min)", "antibounce.short_gap_min")}`)}
     ${this._details("boiler", "Boiler", `
       ${this._pick("Boiler switch", "boiler.switch_entity", ["switch", "input_boolean"], { hint: "Leave empty to run in shadow only" })}
       ${num("Rooms needed to fire", "boiler.activation_threshold")}
@@ -1089,6 +1125,7 @@ export class TemperaAdminPanel extends Base {
       ${num("Cold below (°C)", "params.cold_outdoor_below", 0.5)}
       ${num("Warm-up multiplier when cold", "params.cold_multiplier", 0.1)}
       ${num("Boost holds for (min)", "params.boost_hold_minutes")}
+      ${num("Warm-up when the room temperature is unknown (min)", "params.unknown_temp_lead_minutes")}
       ${num("No heating when outside is within (°C) of the target", "params.cutout_margin", 0.5)}
       ${num("Skip warm-up if forecast high is at least (°C)", "params.forecast_skip_preheat_high", 0.5, "Not used yet")}`)}
     ${this._details("commands", "Valve commands", `

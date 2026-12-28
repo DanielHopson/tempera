@@ -14,7 +14,7 @@ from .config_io import DAY_NAMES, config_from_dict, full_room_dict
 from .room import STEP_LEVELS, STEP_MAX_TEMP, STEP_MIN_TEMP, RoomConfig
 
 COMPONENTS = ("boost", "temporary", "levels", "times")
-LEVELS = ("comfort", "eco")
+MANUAL_ONLY = ("boost", "frost")  # set by the system, not edited from a card
 MAX_OVERRIDE_MINUTES = 24 * 60
 
 
@@ -90,10 +90,11 @@ def edit_room(
     effective = full_room_dict(*parsed.rooms[room_id])  # includes what it inherits
     house = parsed.params.house_temps
     if levels:
-        if set(levels) - set(LEVELS):
-            raise ValueError("only comfort and eco can be changed")
+        editable = [m for m in house if m not in MANUAL_ONLY]
+        if set(levels) - set(editable):
+            raise ValueError(f"only these temperature types can be changed: {', '.join(editable)}")
         new = {k: check_temp(cfg, v, f"{k} temperature") for k, v in levels.items()}
-        current = {m: cfg.temp_overrides.get(m, {}).get("home", house[m]["home"]) for m in LEVELS}
+        current = {m: cfg.temp_overrides.get(m, {}).get("home", house[m]["home"]) for m in ("comfort", "eco")}
         current.update(new)
         if current["eco"] > current["comfort"]:
             raise ValueError(f"{cfg.name}: eco cannot be warmer than comfort")

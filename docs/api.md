@@ -21,6 +21,8 @@ Same shape as `config`, but `rooms` is an object keyed by room id. Objects merge
 | All TRVs must be open before a room calls (or at least n) | `{"rooms": {"lounge": {"min_open_trvs": 0}}}` |
 | How far open counts | `{"boiler": {"min_valve_pct": 80}}` |
 | Boiler minimum run | `{"boiler": {"min_run_min": 10}}` |
+| Fault warning limits | `{"health": {"offline_minutes": 60}, "watchdog": {"stall_minutes": 60}}` |
+| Turn off boiler cycling suggestions | `{"antibounce": {"mode": "off"}}` |
 | Remove a room | `{"remove_rooms": ["office"]}` |
 
 Days: `mon`..`sun`, `bank_holiday`. Setting `mode` to `active` on the hub or a room also needs

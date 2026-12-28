@@ -32,7 +32,7 @@ export function newModeError(name, existing) {
 
 /** Names of everything whose times use a mode. */
 export function roomsUsing(cfg, mode) {
-  const uses = (s) => !!s && (s.base === mode || Object.values(s.ranges || {}).some((rows) => rows.some((x) => x[2] === mode)));
+  const uses = (s) => !!s && (s.base === mode || s.unoccupied_mode === mode || Object.values(s.ranges || {}).some((rows) => rows.some((x) => x[2] === mode)));
   return [
     ...(uses(cfg.room_defaults) ? ["the house defaults"] : []),
     ...(cfg.groups || []).filter((g) => uses(g.settings)).map((g) => `the ${g.name} group`),
@@ -285,8 +285,13 @@ export function typeTemp(cfg, settings, target, context = "home") {
 export function nearestType(cfg, settings, types, temp) {
   return types.reduce((best, t) => (Math.abs(typeTemp(cfg, settings, t) - temp) < Math.abs(typeTemp(cfg, settings, best) - temp) ? t : best), types[0]);
 }
-const COLOURS = { comfort: "#b23c00", night: "#5b3fa0", eco: "#2e7d32", frost: "#1565c0" };
+const COLOURS = { comfort: "#b23c00", boost: "#c62828", trickle: "#8a5a00", setpoint: "#6a1b9a", eco: "#2e7d32", frost: "#1565c0" };
 const SPARE = ["#8a5a00", "#00695c", "#ad1457", "#455a64"];
+/** 120 -> "2 hours", 90 -> "90 min". */
+export function duration(minutes) {
+  const m = Number(minutes) || 120;
+  return m % 60 ? `${m} min` : `${m / 60} hour${m === 60 ? "" : "s"}`;
+}
 export function typeColour(name) {
   const key = String(name ?? "").toLowerCase();
   if (COLOURS[key]) return COLOURS[key];

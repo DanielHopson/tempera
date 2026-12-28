@@ -238,7 +238,7 @@ class RoomConfig:
     # valve limits per mode: {"comfort": (10, 100)}; applied only when the valve is open
     valve_limits: dict[str, tuple[float, float]] = field(default_factory=dict)
     # an unmet presence rule drops to this mode
-    unoccupied_mode: RoomMode = RoomMode.ECO
+    unoccupied_mode: str = "eco"  # any temperature type except boost
     window_open_delay_min: float = 3.0
     window_close_delay_min: float = 1.0
     # quiet for longer than this and the backups are used instead (see engine/sources.py)
@@ -601,9 +601,9 @@ def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: Room
             cfg.stay_rule, now, inp.workday, inp.bank_holiday_tomorrow, inp.bank_holiday_yesterday):
         ok = False
     if not ok:
-        lowered = min(eff, resolve_temp(cfg, hub, cfg.unoccupied_mode.value, ctx))
+        lowered = min(eff, resolve_temp(cfg, hub, cfg.unoccupied_mode, ctx))
         if lowered < eff - 1e-9:
-            eff, mode, code = lowered, cfg.unoccupied_mode, "unoccupied"
+            eff, mode, code = lowered, _step_mode(cfg.unoccupied_mode), "unoccupied"
 
     cold_ok = True
     if code != "unoccupied" and eff > eco_t + 1e-9:
@@ -627,7 +627,7 @@ def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: Room
         cold_ok=cold_ok,
         wanted=wanted,
         window_on=target > eco_t + 1e-9,
-        level=(cfg.unoccupied_mode.value if code == "unoccupied" else "eco" if code == "cutout"
+        level=(cfg.unoccupied_mode if code == "unoccupied" else "eco" if code == "cutout"
                else eff_spec if isinstance(eff_spec, str) else None),
     )
 
@@ -814,7 +814,8 @@ def decide(
 
     if valve > 0:
         valve = max(valve, cfg.min_open_pct)
-        lo, hi = cfg.valve_limits.get(mode.value, (0.0, 100.0))
+        kind = (state.override_mode if manual else w.step.level) if mode is RoomMode.SETPOINT else mode.value
+        lo, hi = cfg.valve_limits.get(kind) or cfg.valve_limits.get(mode.value) or (0.0, 100.0)
         valve = _clamp(valve, lo, hi)
         if valve < MIN_NONZERO_OPEN:
             valve = MIN_NONZERO_OPEN

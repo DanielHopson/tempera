@@ -14,7 +14,7 @@ from typing import Any
 
 from .config_io import INHERITABLE, config_from_dict, config_to_dict, full_room_dict
 
-SECTIONS = ("hub", "params", "boiler", "driver")
+SECTIONS = ("hub", "params", "boiler", "driver", "watchdog", "health", "antibounce")
 CONTEXT_KEYS = ("home", "away", "holiday")
 FIXED_KEYS = {
     "presence": ("sources", "match"),

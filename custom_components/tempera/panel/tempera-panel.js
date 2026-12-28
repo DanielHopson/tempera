@@ -3,11 +3,11 @@
  * - <tempera-admin-panel> : schedule, groups and settings for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.6.0";
-import { Base } from "./tempera-base.js?v=0.6.0";
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.7.0";
+import { Base } from "./tempera-base.js?v=0.7.0";
 import { activeType, advanceLabel, headed,
-  STYLE, addDays, cap, dayGraph, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.6.0";
+  STYLE, addDays, cap, dayGraph, duration, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
+} from "./tempera-lib.js?v=0.7.0";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
@@ -352,7 +352,7 @@ class TemperaHomePanel extends Base {
       <div class="two">
         ${!can.includes("boost") ? "" : r.boost_until
           ? `<button class="btn secondary" data-action="cancel" data-room="${esc(r.id)}">Cancel boost</button>`
-          : `<button class="btn" data-action="boost" data-room="${esc(r.id)}">Boost 2 hours</button>`}
+          : `<button class="btn" data-action="boost" data-room="${esc(r.id)}">Boost ${duration(this._state.hub.boost_minutes)}</button>`}
         ${can.includes("times") ? `<button class="btn secondary" data-action="skip" data-room="${esc(r.id)}">${skipped ? "Undo skip tomorrow" : "Skip tomorrow"}</button>` : ""}
       </div>`;
   }

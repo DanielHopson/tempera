@@ -12,16 +12,16 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from .const import DOMAIN
 from .engine.actual import ActualBoilerTracker, on_intervals
-from .engine.antibounce import AntiBounceConfig, analyse
+from .engine.antibounce import analyse
 from .engine.boiler import BoilerState, DemandSource, EXTERNAL_START, counted_sources, heartbeat_expired, tick
 from .engine.config_io import FullConfig, RoomBinding, config_from_dict, config_to_dict, ranges_to_dict
 from .engine.driver import TrvDriverState, TrvLive, apply_calls, plan_trv
 from .engine.events import EventLog
 from .engine.guard import WriteGuard
 from .engine.history import History
-from .engine.layout import arrange
+from .engine.layout import arrange, floor_members
 from .engine.predict import day_plan, learn_cooling, plan_at, predict, spans
-from .engine.health import HealthConfig, HealthState, RoomReading, TrvReading, check_house
+from .engine.health import HealthState, RoomReading, TrvReading, check_house
 from .engine.models import Event, EventKind, Mode
 from .engine.permissions import MAX_OVERRIDE_MINUTES, allowed, check_temp, default_permissions, edit_room
 from .engine.rollups import Rollups, estimate_litres
@@ -41,7 +41,7 @@ from .engine.room import (
 )
 from .engine.slope import SlopeTracker
 from .engine.sources import Offsets, Reading, Sensor, choose
-from .engine.watchdog import RoomWatch, WatchdogConfig, check_boiler, check_room
+from .engine.watchdog import RoomWatch, check_boiler, check_room
 from .ha_services import make_check_workday, make_do_call, make_get_forecast
 
 if TYPE_CHECKING:
@@ -71,13 +71,11 @@ class TemperaCoordinator:
         self.outdoor: float | None = None
         runtime = storage.config.get("runtime", {})
         self.room_states: dict[str, RoomState] = {
-            rid: RoomState.from_dict(raw) for rid, raw in runtime.get("rooms", {}).items()
+            rid: RoomState.from_dict(raw) for rid, raw in runtime.get("rooms", {}).items() if rid in self.config.rooms
         }
         self.boiler_state = BoilerState.from_dict(runtime.get("boiler", {}))
-        self.watch: dict[str, RoomWatch] = {rid: RoomWatch.from_dict(raw) for rid, raw in runtime.get("watch", {}).items()}
-        self.watchdog_cfg = WatchdogConfig()
+        self.watch: dict[str, RoomWatch] = {rid: RoomWatch.from_dict(raw) for rid, raw in runtime.get("watch", {}).items() if rid in self.config.rooms}
         self.health = HealthState.from_dict(runtime.get("health", {}))
-        self.health_cfg = HealthConfig()
         self._boiler_stall = bool(runtime.get("boiler_stall", False))
         # Rooms whose valves are keeping a path open for the boiler; kept open until it is off.
         self._path = set(self.boiler_state.on_sources) - {EXTERNAL_START}
@@ -311,7 +309,7 @@ class TemperaCoordinator:
             self.rollups.record_room_sample(now, rid, cur_temp, d.setpoint, d.demand)
             if self.guard.allowed(rid):
                 # Only a room Tempera really drives can be judged: in Observe the house follows something else.
-                res_w = check_room(self.watchdog_cfg, self.watch.get(rid, RoomWatch()), now, rid, rcfg.name,
+                res_w = check_room(self.config.watchdog, self.watch.get(rid, RoomWatch()), now, rid, rcfg.name,
                                    d.demand, cur_temp,
                                    rcfg.call_open_pct if rid in self._holding else d.valve_pct,
                                    # while opening, judge the TRVs that must be open; while shut, any one open
@@ -362,7 +360,7 @@ class TemperaCoordinator:
         new_events.extend(self._hold_valves(now, sources, hub_active))
         calling_watch = {rid: w for rid, w in self.watch.items() if self.decisions.get(rid) and self.decisions[rid].demand}
         self._boiler_stall, boiler_event = check_boiler(
-            self.watchdog_cfg, now, self.boiler_state.on_since if self.boiler_state.on else None,
+            self.config.watchdog, now, self.boiler_state.on_since if self.boiler_state.on else None,
             calling_watch, self._boiler_stall)
         if boiler_event:
             new_events.append(boiler_event)
@@ -500,6 +498,19 @@ class TemperaCoordinator:
         self.storage.config["tempera_config"] = raw
         self.storage.config["rev"] = self.storage.config.get("rev", 0) + 1
 
+    def zones(self) -> list[tuple[str, str, str, list[str]]]:
+        """(kind, id, name, room ids) for every group and floor that has a room."""
+        rooms = self.config.rooms
+        out = []
+        for g in self.config.groups:
+            members = [rid for rid, (_c, b) in rooms.items() if b.group == g["id"]]
+            if members:
+                out.append(("group", g["id"], g["name"], members))
+        ha_floors, area_floor = self.floor_source()
+        placed = [(rid, b.area_id, b.floor) for rid, (_c, b) in rooms.items()]
+        out += [("floor", *f) for f in floor_members(placed, self.config.floors, ha_floors, area_floor)]
+        return out
+
     def source_label(self, rid: str) -> str | None:
         """Where the room temperature comes from, when it is not the usual place."""
         reading = self.readings.get(rid)
@@ -540,7 +551,7 @@ class TemperaCoordinator:
                 trvs.append(TrvReading(t.climate_id, ok, self._num(t.opening_number),
                                        target if isinstance(target, (int, float)) else None))
             readings[rid] = RoomReading(rcfg.name, rooms[rid][1].current_temp, d.setpoint, tuple(trvs))
-        self.health, events = check_house(self.health_cfg, self.health, now, readings, self.actual_boiler_on)
+        self.health, events = check_house(self.config.health, self.health, now, readings, self.actual_boiler_on)
         return events
 
     def problems(self) -> list[str]:
@@ -645,7 +656,7 @@ class TemperaCoordinator:
 
     def _suggest(self, now) -> None:
         tol = {rid: rcfg.tolerance_upper for rid, (rcfg, _b) in self.config.rooms.items()}
-        adj = analyse(self.events.query(since=now - timedelta(hours=3)), now, AntiBounceConfig(), self.config.boiler, tol)
+        adj = analyse(self.events.query(since=now - timedelta(hours=self.config.antibounce.window_hours + 1)), now, self.config.antibounce, self.config.boiler, tol)
         if adj and adj.message != self.last_suggestion:
             self.last_suggestion = adj.message
             self._log(Event(now, EventKind.DECISION, f"Anti-bounce suggests: {adj.message}", None if adj.target == "boiler" else adj.target, "antibounce", {}))
@@ -874,6 +885,7 @@ class TemperaCoordinator:
                 "actual_boiler_on": self.actual_boiler_on,
                 "boiler_runs": self.boiler_runs(now),
                 "suggestion": self.last_suggestion,
+                "boost_minutes": self.config.params.boost_hold_minutes,
                 "today": day.to_dict() if day else None,
                 "litres_today": self.litres_today(),
                 "outdoor": self.outdoor,

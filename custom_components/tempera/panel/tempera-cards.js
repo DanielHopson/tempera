@@ -4,13 +4,14 @@
  * What may be changed, and within which limits, is enforced by the backend; this file only draws.
  */
 
-import { GROUP_BY, headed } from "./tempera-lib.js?v=0.6.0";
+import { GROUP_BY, headed, typeColour } from "./tempera-lib.js?v=0.7.0";
 
 export const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const typeName = (n) => n.charAt(0).toUpperCase() + n.slice(1);
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_LABEL = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday", bank_holiday: "Bank holiday" };
-const PARTS = [["boost", "Boost"], ["temporary", "Temperature for a while"], ["levels", "Comfort and eco"], ["times", "Times"]];
+const PARTS = [["boost", "Boost"], ["temporary", "Temperature for a while"], ["levels", "Type temperatures"], ["times", "Times"]];
 export const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");
 export const advanceLabel = (r) => (r.advanced ? "Cancel advance"
   : r.advance_to ? `Advance to ${r.advance_to.name ? cap(r.advance_to.name) : `${Math.round(r.advance_to.temp * 10) / 10}°`}` : null);
@@ -55,8 +56,6 @@ export const STYLE = `
   .sub { grid-column:1 / -1; font-size:12px; color:var(--secondary-text-color); }
   .flame { color:#e64a19; font-weight:600; }
   .chip { display:inline-block; margin-left:6px; padding:1px 8px; border-radius:10px; font-size:11px; color:#fff; background:#757575; text-transform:capitalize; }
-  .chip.comfort { background:#e64a19; } .chip.boost { background:#c62828; } .chip.eco { background:#388e3c; }
-  .chip.frost { background:#1976d2; } .chip.trickle { background:#f9a825; color:#222; } .chip.setpoint { background:#6a1b9a; }
   .bar { position:relative; height:18px; margin-top:6px; background:var(--divider-color); border-radius:4px; overflow:hidden; }
   .bar i { position:absolute; bottom:0; background:#e64a19; }
   .bar b { position:absolute; top:0; bottom:0; width:2px; background:var(--primary-text-color); }
@@ -175,7 +174,7 @@ export class TemperaOverviewCard extends HTMLElement {
       d.day = el.value;
       d.rows = null;
       if (e.type === "change") this._render();
-    } else if (field === "comfort" || field === "eco") d.levels[field] = el.value;
+    } else if (field === "level") d.levels[el.dataset.type] = el.value;
     else d[field] = Number(el.value);
   }
 
@@ -254,7 +253,7 @@ export class TemperaOverviewCard extends HTMLElement {
     const tag = opens ? "button" : "div";
     return `<div class="room">
       <${tag} class="head" data-action="toggle" data-room="${esc(r.id)}" ${opens ? `aria-expanded="${open}"` : ""}>
-        <span class="name">${esc(r.name)}<span class="chip ${esc(r.mode)}">${esc(r.mode === "setpoint" ? r.level || "set" : r.mode || "–")}</span></span>
+        <span class="name">${esc(r.name)}<span class="chip" style="background:${typeColour(r.mode === "setpoint" ? r.level || "setpoint" : r.mode)}">${esc(r.mode === "setpoint" ? r.level || "set" : r.mode || "–")}</span></span>
         <span class="temp">${deg(r.current)}<small>→ ${deg(r.setpoint)}</small></span>
         <span class="sub">${r.demand ? `<span class="flame">Heating</span> · ` : ""}${esc(until)}</span>
         ${r.source ? `<span class="sub">Temperature ${esc(r.source)}</span>` : ""}
@@ -289,7 +288,7 @@ export class TemperaOverviewCard extends HTMLElement {
     }
     if (parts.includes("levels")) {
       out += `<div class="part"><div>Temperatures when someone is home</div><div class="line">
-        ${["comfort", "eco"].map((k) => `<label>${k === "comfort" ? "Comfort" : "Eco"} <input type="number" step="0.5" min="${lo}" max="${hi}" data-field="${k}" ${id} value="${esc(d.levels[k] ?? r[k])}"></label>`).join("")}
+        ${(r.types || []).map((t) => `<label>${esc(typeName(t.name))} <input type="number" step="0.5" min="${lo}" max="${hi}" data-field="level" data-type="${esc(t.name)}" ${id} value="${esc(d.levels[t.name] ?? t.temp)}"></label>`).join("")}
         <button class="btn" data-action="savelevels" ${id}>Save</button></div></div>`;
     }
     if (parts.includes("times")) {

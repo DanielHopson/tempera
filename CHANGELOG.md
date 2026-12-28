@@ -3,6 +3,17 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.7.0 - 28 December 2026
+
+- Every room now has its own device in Home Assistant, placed in the room's area, with its mode, target and a new "calling for heat" sensor.
+- Groups and floors have their own "calling for heat" sensor, listing which rooms are asking.
+- Deleting a room, group or floor now removes its devices and entities.
+- Your own temperature types work everywhere: when nobody is home, valve limits, card editing and card colours.
+- The Boost button shows the length you have set, not always 2 hours.
+- New "Fault checks and suggestions" settings: how long before a valve, TRV or room is reported.
+- The warm-up time used when a room temperature is unknown can now be changed.
+- The schedule graph stretches to fit very low or high temperatures.
+
 ## 0.6.0 - 28 December 2026
 
 Five new dashboard cards:

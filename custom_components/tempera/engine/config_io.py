@@ -8,15 +8,17 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from .antibounce import AntiBounceConfig
 from .boiler import BoilerConfig
 from .driver import DriverSettings, TrvConfig
+from .health import HealthConfig
 from .layout import parse_floors
+from .watchdog import WatchdogConfig
 from .room import (
     DEFAULT_MATRIX,
     HubParams,
     PresenceRule,
     RoomConfig,
-    RoomMode,
     StayRule,
     DAY_KEYS,
     Step,
@@ -73,6 +75,10 @@ class FullConfig:
     groups: tuple[dict[str, Any], ...] = ()
     # [{"id", "name"}] in the order shown; empty follows Home Assistant's floors
     floors: tuple[dict[str, str], ...] = ()
+    # thresholds for the fault checks and the boiler suggestions
+    watchdog: WatchdogConfig = WatchdogConfig()
+    health: HealthConfig = HealthConfig()
+    antibounce: AntiBounceConfig = AntiBounceConfig()
 
 
 # What a group can share, and the room settings that go with each.
@@ -241,7 +247,7 @@ def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
         min_open_pct=raw.get("min_open_pct", 30.0),
         min_open_trvs=needed,
         valve_limits={k: (float(v[0]), float(v[1])) for k, v in raw.get("valve_limits", {}).items()},
-        unoccupied_mode=RoomMode(raw.get("unoccupied_mode", "eco")),
+        unoccupied_mode=str(raw.get("unoccupied_mode", "eco")),
         window_open_delay_min=raw.get("window_open_delay_min", 3.0),
         window_close_delay_min=raw.get("window_close_delay_min", 1.0),
         stale_after_min=_minutes(raw, "stale_after_min", 240.0),
@@ -311,7 +317,7 @@ def full_room_dict(cfg: RoomConfig, b: RoomBinding) -> dict[str, Any]:
         "min_open_pct": cfg.min_open_pct,
         "min_open_trvs": cfg.min_open_trvs,
         "valve_limits": {k: list(v) for k, v in cfg.valve_limits.items()},
-        "unoccupied_mode": cfg.unoccupied_mode.value,
+        "unoccupied_mode": cfg.unoccupied_mode,
         "window_open_delay_min": cfg.window_open_delay_min,
         "window_close_delay_min": cfg.window_close_delay_min,
         "stale_after_min": cfg.stale_after_min,
@@ -378,7 +384,9 @@ def _matrix(raw: dict[str, Any]) -> dict[str, dict[str, float]]:
 
 def _check_modes(cfg: RoomConfig, matrix: dict) -> None:
     used = [cfg.base, *(r.target for rows in cfg.ranges.values() for r in rows)]
-    for target in used:
+    if cfg.unoccupied_mode == "boost":
+        raise ValueError(f"{cfg.name}: boost cannot be used when nobody is home")
+    for target in (*used, cfg.unoccupied_mode):
         if isinstance(target, str) and target not in matrix:
             raise ValueError(f"{cfg.name}: there is no mode called {target!r}")
 
@@ -399,6 +407,13 @@ def config_from_dict(raw: dict[str, Any], *, force_observe: bool = False) -> Ful
     params = HubParams(house_temps=matrix, **param_fields)
     boiler = BoilerConfig(**raw.get("boiler", {}))
     driver = DriverSettings(**raw.get("driver", {}))
+    checks = {}
+    for name, kind in (("watchdog", WatchdogConfig), ("health", HealthConfig), ("antibounce", AntiBounceConfig)):
+        values = {k: v for k, v in (raw.get(name) or {}).items() if v is not None}
+        for key, value in values.items():
+            if key != "mode" and (isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0):
+                raise ValueError(f"{name}.{key}: expected a number of 0 or more")
+        checks[name] = kind(**values)
     defaults = _layer("room_defaults", raw.get("room_defaults"), INHERITABLE)
     groups = parse_groups(raw.get("groups"))
     if defaults:  # refuse a bad default even before any room uses it
@@ -413,7 +428,7 @@ def config_from_dict(raw: dict[str, Any], *, force_observe: bool = False) -> Ful
         if force_observe and binding.mode != "observe":
             binding = RoomBinding(**{**binding.__dict__, "mode": "observe"})
         rooms[cfg.room_id] = (cfg, binding)
-    return FullConfig(hub, params, boiler, driver, rooms, defaults, tuple(groups), tuple(parse_floors(raw.get("floors"))))
+    return FullConfig(hub, params, boiler, driver, rooms, defaults, tuple(groups), tuple(parse_floors(raw.get("floors"))), **checks)
 
 
 def config_to_dict(c: FullConfig) -> dict[str, Any]:
@@ -427,6 +442,9 @@ def config_to_dict(c: FullConfig) -> dict[str, Any]:
         "params": params,
         "boiler": asdict(c.boiler),
         "driver": asdict(c.driver),
+        "watchdog": asdict(c.watchdog),
+        "health": asdict(c.health),
+        "antibounce": asdict(c.antibounce),
         "room_defaults": dict(c.room_defaults),
         "groups": [dict(g) for g in c.groups],
         "floors": [dict(f) for f in c.floors],
