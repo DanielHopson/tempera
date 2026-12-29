@@ -3,12 +3,12 @@
  * - <tempera-admin-panel> : schedule, modes, insights and setup for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.13.0";
-import "./tempera-cards-home.js?v=0.13.0";
-import { Base } from "./tempera-base.js?v=0.13.0";
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.13.1";
+import "./tempera-cards-home.js?v=0.13.1";
+import { Base } from "./tempera-base.js?v=0.13.1";
 import { activeType, advanceLabel, headed, HOUSE_ACTIONS, helpPanel, houseControl, houseMessage, keepState, ROOM_TABS, subTabs,
   STYLE, addDays, cap, dayGraph, duration, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.13.0";
+} from "./tempera-lib.js?v=0.13.1";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
@@ -263,10 +263,10 @@ class TemperaHomePanel extends Base {
     if (!s) body += `<p class="muted">Loading…</p>`;
     else if (this.view === "room" && this._room(this.roomId)) body += this._roomView(this._room(this.roomId));
     else body += subTabs(VIEWS, this.roomsAs, "view") + (this.roomsAs === "control" ? `<div id="control"></div>` : this._roomsView());
-    const wide = this.view === "rooms" && this.roomsAs === "control" ? "wide" : "";
+    const form = this.view === "room" ? "form" : "";
     const nav = s?.admin ? this._nav("home") : "";
     const help = helpPanel(this.view === "room" ? "room" : "home", this.helpOpen);
-    const html = `<style>${STYLE}</style>${this._header("Tempera", this.helpOpen)}${nav}<main class="${wide}">${help}${body}</main>`;
+    const html = `<style>${STYLE}</style>${this._header("Tempera", this.helpOpen)}${nav}<main class="${form}">${help}${body}</main>`;
     if (html !== this._html) {
       this._html = html;
       keepState(this.shadowRoot, () => { this.shadowRoot.innerHTML = html; });
@@ -298,7 +298,7 @@ class TemperaHomePanel extends Base {
       ${h.suggestion ? `<div class="banner warn">${esc(h.suggestion)}</div>` : ""}
       <div class="between"><h2 style="margin:0;font-size:20px">${esc(now.toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" }))}</h2>
         <span class="muted">${h.outdoor == null ? "" : `Outside ${fmtSet(h.outdoor)}`}${h.context !== "home" ? ` · House ${esc(h.context)}` : ""}</span></div>
-      ${s.rooms.length ? headed(s.rooms, s.groups).map((h) => `${h.floor ? `<h2 style="margin:8px 0 0">${esc(h.floor)}</h2>` : ""}${h.group ? `<h3 style="margin:2px 0 0;font-size:14px;color:var(--primary-color)">${esc(h.group)}</h3>` : ""}${this._roomCard(h.room)}`).join("") : `<p class="muted">No rooms set up yet.${s.admin ? " Open Setup to add rooms." : ""}</p>`}`;
+      ${s.rooms.length ? this._roomGrids(s) : `<p class="muted">No rooms set up yet.${s.admin ? " Open Setup to add rooms." : ""}</p>`}`;
   }
 
   _legend() {
@@ -322,6 +322,17 @@ class TemperaHomePanel extends Base {
     if (!r.override_until) return "";
     const limit = r.override_temp >= (r.max_temp ?? 99) ? " · room maximum" : r.override_temp <= (r.min_temp ?? -99) ? " · room minimum" : "";
     return `<div class="hold between"><span>Holding ${fmtSet(r.override_temp)} until ${untilText(r.override_until, this._now)}${limit}</span>${(r.can || []).includes("temporary") ? `<button class="link" data-action="resume" data-room="${esc(r.id)}">Back to schedule</button>` : ""}</div>`;
+  }
+
+  /** A grid of rooms under each floor, so wide screens use the width. */
+  _roomGrids(s) {
+    const floors = [];
+    for (const h of headed(s.rooms, s.groups)) {
+      if (h.floor || !floors.length) floors.push({ name: h.floor, html: "" });
+      const group = h.group ? `<h3 style="margin:2px 0 0;font-size:14px;color:var(--primary-color)">${esc(h.group)}</h3>` : "";
+      floors.at(-1).html += group + this._roomCard(h.room);
+    }
+    return floors.map((f) => `${f.name ? `<h2 style="margin:8px 0 0">${esc(f.name)}</h2>` : ""}<div class="roomgrid">${f.html}</div>`).join("");
   }
 
   _roomCard(r) {

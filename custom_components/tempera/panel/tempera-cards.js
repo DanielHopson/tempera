@@ -4,7 +4,7 @@
  * What may be changed, and within which limits, is enforced by the backend; this file only draws.
  */
 
-import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour } from "./tempera-lib.js?v=0.13.0";
+import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour } from "./tempera-lib.js?v=0.13.1";
 
 export const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -21,12 +21,12 @@ export const deg = (v) => (v == null ? "–" : `${Number(v).toFixed(1)}°`);
 export const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 export const clock = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
 
-/** The first change of temperature still to come today, as text. */
-export function nextChange(plan, nowMin) {
-  if (!plan?.length) return "";
-  const current = [...plan].reverse().find(([m]) => m <= nowMin) || plan[0];
-  const next = plan.find(([m, t]) => m > nowMin && t !== current[1]);
-  return next ? `${deg(next[1])} at ${hhmm(next[0])}` : "no more changes today";
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/** The next change of temperature in the times, naming the day when it is not today. */
+export function nextChange(step) {
+  if (!step) return "no change in the next week";
+  const day = step.days === 0 ? "" : step.days === 1 ? "tomorrow " : `${WEEKDAYS[step.weekday]} `;
+  return `${day}${deg(step.temp)} at ${hhmm(step.minute)}`;
 }
 
 function bar(plan, nowMin) {
@@ -251,7 +251,7 @@ export class TemperaOverviewCard extends HTMLElement {
     const parts = this._parts(r);
     const opens = this.editable && parts.length > 0;
     const open = opens && this.open.has(r.id);
-    const until = r.override_until ? `Set to ${deg(r.override_temp)} until ${clock(r.override_until)}` : r.boost_until ? `Boost until ${clock(r.boost_until)}` : `Next: ${nextChange(r.plan, now)}`;
+    const until = r.override_until ? `Set to ${deg(r.override_temp)} until ${clock(r.override_until)}` : r.boost_until ? `Boost until ${clock(r.boost_until)}` : `Next: ${nextChange(r.next_step)}`;
     const tag = opens ? "button" : "div";
     return `<div class="room">
       <${tag} class="head" data-action="toggle" data-room="${esc(r.id)}" ${opens ? `aria-expanded="${open}"` : ""}>
@@ -487,7 +487,7 @@ export class TemperaHouseCard extends TemperaOverviewCard {
     const can = (r.can || []).includes("temporary");
     const until = r.off ? "Turned off" : r.boost_until ? `Boost until ${clock(r.boost_until)}`
       : r.override_until ? `${r.advanced ? "Advanced" : "Set"} to ${deg(r.override_temp)} until ${clock(r.override_until)}`
-      : `Next: ${nextChange(r.plan, this._now())}`;
+      : `Next: ${nextChange(r.next_step)}`;
     const value = this._value(r);
     const buttons = !can ? "" : `<div class="line">
         <button class="btn secondary step" data-action="nudge" data-by="-0.5" ${id} aria-label="Cooler" ${value <= (r.min_temp ?? 4) ? "disabled" : ""}>−</button>

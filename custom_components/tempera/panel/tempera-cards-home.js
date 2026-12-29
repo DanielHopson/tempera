@@ -1,8 +1,8 @@
 /* - tempera-rooms-card : the whole house built from your floors, groups and rooms. Nothing to set up.
  * Plain ES module, no build step. What may be changed is enforced by the backend; this file only draws.
  */
-import { TemperaHouseCard, STYLE, advanceLabel, cap, clock, deg, define, esc, nextChange } from "./tempera-cards.js?v=0.13.0";
-import { headed, typeColour } from "./tempera-lib.js?v=0.13.0";
+import { TemperaHouseCard, STYLE, advanceLabel, cap, clock, deg, define, esc, nextChange } from "./tempera-cards.js?v=0.13.1";
+import { headed, typeColour } from "./tempera-lib.js?v=0.13.1";
 
 const ICON = {
   comfort: "M7 10V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3M3 12a2 2 0 0 1 4 0v2h10v-2a2 2 0 0 1 4 0v5H3zM5 17v2M19 17v2",
@@ -99,7 +99,7 @@ export class TemperaRoomsCard extends TemperaHouseCard {
     const held = r.override_until || r.boost_until;
     const status = r.off ? "Off · frost protection" : r.boost_until ? `Boost until ${clock(r.boost_until)}`
       : r.override_until ? `${r.advanced ? "Advanced" : "Set"} until ${clock(r.override_until)}`
-      : `Next ${nextChange(r.plan, this._now())}`;
+      : `Next: ${nextChange(r.next_step)}`;
     const button = (action, name, label, on, extra = "", short = label) => `<button class="i ${on ? "on" : ""}" ${on ? `style="background:${typeColour(name)}"` : ""} data-action="${action}" ${id} ${extra} aria-label="${esc(label)}" title="${esc(label)}" aria-pressed="${!!on}">${icon(name)}<span>${esc(short)}</span></button>`;
     // light the temperature actually in force: an empty room sits at Eco inside a Comfort time
     const lit = r.off || r.boost_until ? null : r.override_until ? r.override_mode : (r.types || []).find((t) => t.temp === value)?.name;

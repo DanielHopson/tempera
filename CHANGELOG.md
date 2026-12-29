@@ -3,6 +3,15 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.13.1 - 29 December 2026
+
+- Every tab is now the same width, so the screen no longer resizes as you move around. On wide screens the
+  **Detail** view puts rooms side by side.
+- Cards no longer say "no more changes today". They show the next change up to a week ahead, naming the day when it
+  is not today, such as "Next: tomorrow 20.0° at 09:00".
+- The next change now allows for rooms that are only used on some days, and for the temperatures of the house mode
+  that is on.
+
 ## 0.13.0 - 29 December 2026
 
 The Schedule tab now covers your house modes, not only the main week.

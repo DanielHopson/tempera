@@ -9,8 +9,8 @@
 import {
   TemperaHouseCard, STYLE, HOUSE_STYLE, activeType, advanceLabel, cap, clock, deg, define, esc, headings, hhmm,
   nextChange,
-} from "./tempera-cards.js?v=0.13.0";
-import { GROUP_BY, addRange, dayGraph, moveRange, niceDay, toList, toRows, typeColour } from "./tempera-lib.js?v=0.13.0";
+} from "./tempera-cards.js?v=0.13.1";
+import { GROUP_BY, addRange, dayGraph, moveRange, niceDay, toList, toRows, typeColour } from "./tempera-lib.js?v=0.13.1";
 
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAME = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday", bank_holiday: "Bank holiday" };
@@ -158,7 +158,7 @@ class TemperaCard extends TemperaHouseCard {
   _status(r) {
     if (r.boost_until) return `Boost until ${clock(r.boost_until)}`;
     if (r.override_until) return `${r.advanced ? "Advanced" : "Set"} to ${deg(r.override_temp)} until ${clock(r.override_until)}`;
-    return `Next: ${nextChange(r.plan, this._now())}`;
+    return `Next: ${nextChange(r.next_step)}`;
   }
 }
 

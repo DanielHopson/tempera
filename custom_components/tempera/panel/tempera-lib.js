@@ -487,8 +487,11 @@ export const STYLE = `
   nav { display:flex; background:var(--card-background-color,#fff); border-bottom:1px solid var(--divider-color); }
   nav button { flex:1; padding:14px 0 11px; background:none; border:0; border-bottom:3px solid transparent; font:inherit; color:var(--secondary-text-color); cursor:pointer; }
   nav button.active { color:var(--primary-text-color); font-weight:700; border-bottom-color:var(--primary-color); }
-  main { padding:12px; max-width:720px; margin:0 auto; display:flex; flex-direction:column; gap:10px; }
-  main.wide { max-width:1400px; }
+  /* every tab is the same width so nothing jumps between them; forms stay readable inside it */
+  main { padding:12px; max-width:1400px; margin:0 auto; display:flex; flex-direction:column; gap:10px; }
+  main.form > * { width:100%; max-width:900px; box-sizing:border-box; }
+  .roomgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(400px, 100%), 1fr)); gap:10px; align-items:start; }
+  .roomgrid > h3 { grid-column:1 / -1; }
   .banner { padding:10px 14px; border-radius:10px; background:var(--card-background-color,#fff); border-left:5px solid var(--info-color, #1976d2); font-size:14px; }
   .banner.warn { border-left-color:var(--warning-color, #e65100); }
   .banner.err { border-left-color:var(--error-color, #b71c1c); }

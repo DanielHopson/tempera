@@ -984,6 +984,30 @@ class TemperaCoordinator(LearningMixin):
         await self.storage.async_save_config()
         await self.async_refresh()
 
+    def _next_step(self, rcfg, now) -> dict[str, Any] | None:
+        """The next different temperature in the times, looking up to a week ahead."""
+        mode = effective(self.config.house_modes, self.mode_id)
+        context = mode.context if mode else Context.HOME
+        hub = self.config.params
+        today_bh, tomorrow_bh, yesterday_bh = self._bank_holidays(now)
+        known = {-1: yesterday_bh, 0: today_bh, 1: tomorrow_bh}
+        minute = now.hour * 60 + now.minute
+        current = None
+        for ahead in range(8):
+            d = now.date() + timedelta(days=ahead)
+            bh = [known.get(n, self._bh_cache.get(now.date() + timedelta(days=n), False))
+                  for n in (ahead - 1, ahead, ahead + 1)]
+            for start, value, name in day_plan(rcfg, hub, d, bh[1], bh[0], bh[2]):
+                if name:
+                    value = resolve_temp(rcfg, hub, name, context)
+                if rcfg.max_temp is not None:
+                    value = min(value, rcfg.max_temp)
+                if ahead == 0 and start <= minute:
+                    current = value
+                elif value != current:
+                    return {"days": ahead, "weekday": d.weekday(), "minute": start, "temp": value}
+        return None
+
     def _card_room(self, rid: str, now, user_id: str | None, is_admin: bool) -> dict[str, Any]:
         _original, _b = self.config.rooms[rid]
         rcfg = self.room_config(rid)
@@ -1014,6 +1038,7 @@ class TemperaCoordinator(LearningMixin):
             "comfort": temp("comfort"),
             "eco": temp("eco"),
             "plan": [[s.start, temp(s.target)] for s in day_steps(rcfg, hub, now.date(), bank_holiday)],
+            "next_step": self._next_step(rcfg, now),
             "off": bool(st and st.off),
             "override_temp": st.override_temp if st else None,
             "override_until": st.override_until.isoformat() if st and st.override_until else None,
