@@ -74,6 +74,8 @@ released and keep only their own settings.
 binary_sensor), `who` ("rooms": can change every room; "everyone"; "admins"; or a list of user ids), `house` (a
 setting for everything else) and `floors`, `groups`, `rooms` (id to setting). A setting is
 `{"follow": "schedule"}`, `{"target": "frost"}` or `{"ranges": [["07:00", "09:00", "comfort"]], "base": "eco"}`.
+Day by day, in the shape of a room's own times: `{"week": {"ranges": {"sat": [["08:00", "22:00", "comfort"]]}, "base": "eco"}}`
+(optional `day_mode` and `bank_holiday_follows`).
 
 `tempera.set_house_mode` (admin): `mode` is "schedule" or a mode's id or name, with optional `until` (date and time)
 or `days`. Websocket: `tempera/house_mode` (mode, until), `tempera/book_mode` (mode, start, end),

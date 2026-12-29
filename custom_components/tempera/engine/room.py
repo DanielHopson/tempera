@@ -14,6 +14,7 @@ from typing import Any
 from .models import Event, EventKind
 
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+DAY_MODES = ("single", "weekday_weekend", "weekday_sat_sun", "seven")  # how many different days the editor shows
 NO_EVENT = 9999.0
 MIN_NONZERO_OPEN = 3.0  # a TRV can lose calibration below about 3% open, so never send 1-2%
 

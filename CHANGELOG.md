@@ -3,6 +3,19 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.13.0 - 29 December 2026
+
+The Schedule tab now covers your house modes, not only the main week.
+
+- Choose **Main** or a mode (Away, Holiday and so on) at the top of **Schedule** to see what each room will really do
+  in that mode, at that mode's temperatures.
+- Rooms that take their times from somewhere else are read only. **Set own times** copies what you see so you can change
+  it for that mode alone, for a room, a group or the whole house.
+- A mode's times can now differ by day of the week, like the main schedule.
+- **Back to main** (or **Remove own times**) takes a mode's own times away again, after asking.
+- Each mode on the **Modes** tab links to its schedule. Settings you already have in modes carry on as before.
+- A temperature type that only a mode uses can no longer be deleted by mistake.
+
 ## 0.12.0 - 29 December 2026
 
 One Tempera in the sidebar.

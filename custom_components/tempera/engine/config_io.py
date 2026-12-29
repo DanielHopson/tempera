@@ -18,6 +18,7 @@ from .layout import parse_floors
 from .watchdog import WatchdogConfig
 from .modes import default_modes, parse_modes
 from .room import (
+    DAY_MODES,
     HEATING_STYLES,
     DEFAULT_MATRIX,
     HubParams,
@@ -100,7 +101,6 @@ SHARED = {
     ),
 }
 INHERITABLE = tuple(k for keys in SHARED.values() for k in keys)
-DAY_MODES = ("single", "weekday_weekend", "weekday_sat_sun", "seven")
 
 
 def _layer(where: str, raw: Any, allowed) -> dict[str, Any]:

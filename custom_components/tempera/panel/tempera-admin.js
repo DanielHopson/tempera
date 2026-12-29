@@ -1,17 +1,17 @@
 /* Schedule, Modes, Insights, Setup and the admin tabs of a room.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.12.0";
+import { Base } from "./tempera-base.js?v=0.13.0";
 import {
-  CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, clone, effective, esc,
+  CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, asWeek, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
-  matchEntities, modeNames, moveRange, nearestType, newModeError, niceDay, normalise, ownValues, parseList,
+  matchEntities, modeContext, modeNames, moveRange, nearestType, newModeError, niceDay, normalise, ownValues, parseList,
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
   ROOM_TABS, groupEvents, helpPanel, houseMessage, HOUSE_ACTIONS, keepState, menuRow, subTabs, tip,
-} from "./tempera-lib.js?v=0.12.0";
-import { modeAction, modePage, modesPage, modeValue } from "./tempera-modes.js?v=0.12.0";
-import { copyDayFold, copySheet, overviewPage, scheduleAction, todayIndex } from "./tempera-schedule.js?v=0.12.0";
+} from "./tempera-lib.js?v=0.13.0";
+import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.13.0";
+import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.13.0";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
@@ -59,7 +59,7 @@ const ADVANCED = [
   ]],
 ];
 const INSIGHTS = [["oil", "Boiler & oil"], ["learning", "Learning"], ["log", "Log"]];
-// addresses used before 0.12.0
+// addresses used before 0.13.0
 const MOVED = { groups: "setup/rooms", settings: "setup", access: "setup/access", learning: "insights/learning", log: "insights/log", stats: "insights/oil" };
 
 export class TemperaAdminPanel extends Base {
@@ -116,6 +116,7 @@ export class TemperaAdminPanel extends Base {
     this.copyDays?.clear();
     const scope = this.page === "schedule" && a ? decodeURIComponent(a) : this.page === "room" ? `r:${a}` : null;
     if (scope) { this.scope = scope; this.dayTab = 0; this.sel = 0; }
+    if (scope?.startsWith("m:")) this.schedMode = splitModeKey(scope)?.modeId || "";
     if (this.page === "room") this.who = `r:${a}`;
     if (this.page === "setup") this.who = a === "group" ? `g:${b}` : "house";
   }
@@ -205,6 +206,15 @@ export class TemperaAdminPanel extends Base {
 
   /** "house", "g:<id>" or "r:<id>" -> what is being edited. */
   _scopeFrom(value) {
+    const moded = splitModeKey(String(value || ""));
+    if (moded) {
+      // a place's own times in a house mode; `target` is a week that is written back on the first change
+      const mode = this.cfg.house_modes?.find((m) => m.id === moded.modeId);
+      const setting = mode && (moded.table === "house" ? mode.house : mode[moded.table]?.[moded.id]);
+      const place = this._scopeFrom(moded.place);
+      return place && setting && !setting.follow
+        ? { kind: "mode", key: value, mode, at: moded, target: asWeek(setting), name: place.name } : null;
+    }
     if (value === "house") return { kind: "house", key: value, target: this.cfg.room_defaults, name: "House defaults" };
     const [kind, id] = String(value || "").split(/:(.*)/);
     if (kind === "g") {
@@ -217,6 +227,12 @@ export class TemperaAdminPanel extends Base {
 
   /** The settings a scope ends up using. */
   _values(scope) {
+    if (scope.kind === "mode") {
+      const values = clone(this._values(this._scopeFrom(scope.at.place)));
+      delete values.bank_holiday_follows;
+      delete values.day_mode;
+      return { ...values, ...clone(scope.target) };
+    }
     if (scope.kind === "room") return effective(this.cfg, this.builtin, this.shared, scope.room);
     const house = { ...clone(this.builtin), ...clone(this.cfg.room_defaults) };
     return scope.kind === "group" ? { ...house, ...clone(scope.group.settings) } : house;
@@ -378,7 +394,8 @@ export class TemperaAdminPanel extends Base {
       case "sub": return this.to(`insights/${d.sub}`);
       case "to": return this.to(d.path);
       case "openmode": return this.to(`modes/${d.id}`);
-      case "viewday": case "copyclose": case "copypick": case "copyall": case "copyfloor": case "copynone": case "copygo": case "daypick": case "daycopy": scheduleAction(this, d); break;
+      case "viewday": case "schedmode": case "modeown": case "modeback": case "copyclose": case "copypick": case "copyall": case "copyfloor": case "copynone": case "copygo": case "daypick": case "daycopy": scheduleAction(this, d); break;
+      case "modeschedule": this.schedMode = d.id; return this.to("schedule");
       case "copyopen": scheduleAction(this, d); this._render(); window.scrollTo(0, 0); return undefined;
       case "save": return this._save(false);
       case "revert": this.busy = false; await this._loadConfig(); this.msg = { kind: "ok", text: "Changes undone." }; break;
@@ -675,6 +692,7 @@ export class TemperaAdminPanel extends Base {
       if (v === null) delete t.scope.target[k];
       else t.scope.target[k] = v;
     }
+    if (t.scope.kind === "mode") write(t.scope.mode, t.scope.at.table, t.scope.at.id, { week: t.scope.target });
   }
 
   _writeList(list) {
@@ -721,7 +739,7 @@ export class TemperaAdminPanel extends Base {
 
   /** The schedule's temperature scale: 8 to 26°, widened to fit every type in use. */
   get _scale() {
-    const temps = Object.values(this.cfg.params.house_temps || {}).map((t) => t.home);
+    const temps = Object.values(this.cfg.params.house_temps || {}).flatMap((t) => (this._context === "home" ? [t.home] : [t.home, t[this._context]]));
     for (const s of [this.cfg.room_defaults, ...this.cfg.groups.map((g) => g.settings), ...this.cfg.rooms]) {
       temps.push(...Object.values(s?.temp_overrides || {}).map((t) => t.home));
       temps.push(...Object.values(s?.ranges || {}).flat().map((x) => x[2]).concat(s?.base));
@@ -731,11 +749,17 @@ export class TemperaAdminPanel extends Base {
       Math.min(30, Math.max(26, ...used.map((t) => Math.ceil(t) + 2)))];
   }
 
+  /** Which temperature column the schedule on screen uses. */
+  get _context() {
+    const at = splitModeKey(this.scope || "");
+    return at && this.page === "schedule" ? modeContext(this.cfg.house_modes || [], at.modeId) : "home";
+  }
+
   /** Where each piece of one block sits. */
   _geometry(block, selected, values) {
     const [, z0, z1] = ZOOMS[this.zoom];
     const px = (m) => PAD + ((m - z0) / (z1 - z0)) * (100 - 2 * PAD);
-    const temp = typeTemp(this.cfg, values, block.t);
+    const temp = typeTemp(this.cfg, values, block.t, this._context);
     const [LOW, HIGH] = this._scale;
     const top = PLOT - ((Math.max(LOW, Math.min(HIGH, temp)) - LOW) / (HIGH - LOW)) * PLOT;
     const wraps = block.e > 1440;
@@ -778,9 +802,9 @@ export class TemperaAdminPanel extends Base {
       else if (kind === "end") next = moveRange(list, i, orig.s, orig.e + dm);
       else if (axis === "x") next = moveRange(list, i, orig.s + dm, orig.e + dm);
       else {
-        const temp = typeTemp(this.cfg, t.values, orig.t) - (dy / PLOT) * (HIGH - LOW);
+        const temp = typeTemp(this.cfg, t.values, orig.t, this._context) - (dy / PLOT) * (HIGH - LOW);
         next = list.map((x) => ({ ...x }));
-        next[i].t = nearestType(this.cfg, t.values, types, temp);
+        next[i].t = nearestType(this.cfg, t.values, types, temp, this._context);
       }
       this._paint(next, t.values);
     };
@@ -830,7 +854,7 @@ export class TemperaAdminPanel extends Base {
         <button class="handle" data-part="start" data-drag="start" data-idx="${i}" style="${g.start}" aria-label="Drag to change the start time">‖</button>
         <button class="handle" data-part="end" data-drag="end" data-idx="${i}" style="${g.end}" aria-label="Drag to change the end time">‖</button>`;
     }).join("");
-    const base = typeTemp(this.cfg, values, values.base);
+    const base = typeTemp(this.cfg, values, values.base, this._context);
     return `<div class="timeline"><div class="axis">${axis}</div>
         <div class="plot"><div class="base" style="top:${y(Math.max(LOW, Math.min(HIGH, base)))}px"></div>${blocks}</div></div>
       <div class="hours">${[0, 1, 2, 3, 4].map((n) => `<span>${n === 4 && z1 === 1440 ? "24:00" : hhmm(z0 + ((z1 - z0) * n) / 4)}</span>`).join("")}</div>`;
@@ -846,7 +870,11 @@ export class TemperaAdminPanel extends Base {
     const chip = (type, label, on) => `<button class="chip ${on ? "on" : ""}" data-action="type" data-type="${esc(type)}" style="${on ? `background:${typeColour(type)};border-color:${typeColour(type)};color:#fff` : ""}">${esc(label)}</button>`;
 
     let note = "";
-    if (scope.kind === "room") {
+    if (scope.kind === "mode") {
+      const also = scope.at.place === "house" ? " Every room without its own setting in this mode uses them." : "";
+      note = `<div class="banner">${esc(scope.name)} times while ${esc(scope.mode.name)} is on, at ${esc(scope.mode.name)} temperatures. The main schedule is not changed.${also}<br>
+        <button class="link" data-action="modeback" data-scope="${esc(scope.key)}">${backLabel(this, scope.mode.id, scope.at.place)}</button></div>`;
+    } else if (scope.kind === "room") {
       const own = this.shared.times.some((k) => scope.room[k] !== undefined);
       const group = groupOf(this.cfg, scope.room);
       const from = group?.share.includes("times") ? `the ${group.name} group` : "the house defaults";
@@ -864,7 +892,7 @@ export class TemperaAdminPanel extends Base {
       <b id="seltitle">${esc(this._title(cur))}</b>
       ${slider("start", "Start", cur.s, hhmm(cur.s))}${slider("end", "End", cur.e > 1440 ? cur.e - 1440 : cur.e, hhmm(cur.e))}
       <span class="muted">Temperature type</span>
-      <div class="wrap">${types.map((v) => chip(v, `${v} ${typeTemp(this.cfg, values, v)}°`, cur.t === v)).join("")}
+      <div class="wrap">${types.map((v) => chip(v, `${v} ${typeTemp(this.cfg, values, v, this._context)}°`, cur.t === v)).join("")}
         ${chip("__temp", "Set temperature", typeof cur.t === "number")}
         <button class="chip" data-action="newtype" style="border-style:dashed">+ New type</button></div>
       ${typeof cur.t === "number" ? `<label class="f"><span>Temperature (°C)</span><input type="number" step="0.5" data-pick="temp" value="${cur.t}"></label>` : ""}`;
@@ -888,10 +916,10 @@ export class TemperaAdminPanel extends Base {
         <div class="two"><button class="btn secondary" data-action="addtime">Add a time</button><button class="btn secondary" data-action="removetime" ${cur ? "" : "disabled"}>Remove this one</button></div>
       </div>
       ${copyDayFold(this, t)}
-      <button class="btn secondary" data-action="copyopen" data-scope="${esc(scope.key)}">Copy this week to rooms…</button>
+      ${scope.kind === "mode" ? "" : `<button class="btn secondary" data-action="copyopen" data-scope="${esc(scope.key)}">Copy this week to rooms…</button>`}
       <div class="card">
         <div class="f"><span>Rest of the day ${tip("base", "The temperature used whenever no block covers the time.")}</span><select data-pick="base" aria-label="Rest of the day">
-          ${types.map((v) => option(v, `${v} ${typeTemp(this.cfg, values, v)}°`, base)).join("")}
+          ${types.map((v) => option(v, `${v} ${typeTemp(this.cfg, values, v, this._context)}°`, base)).join("")}
           <option value="__temp" ${typeof base === "number" ? "selected" : ""}>Set temperature</option></select></div>
         ${typeof base === "number" ? `<label class="f"><span>Temperature (°C)</span><input type="number" step="0.5" data-pick="basetemp" value="${base}"></label>` : ""}
         <div class="f"><span>Bank holidays follow ${tip("bank", "Which day's times are used on a bank holiday. Needs a workday sensor under Setup.")}</span><select data-pick="bank" aria-label="Bank holidays follow">
@@ -1199,9 +1227,10 @@ export class TemperaAdminPanel extends Base {
   }
 
   _scheduleTab() {
-    if (!this.sub) return copySheet(this) + overviewPage(this);
+    const gone = this.scope?.startsWith("m:") && !this._scopeFrom(this.scope); // removed or undone
+    if (!this.sub || gone) return copySheet(this) + overviewPage(this);
     const scope = this._scopeFrom(this.scope) || this._scopeFrom("house");
-    const title = scope.kind === "house" ? "House times" : scope.name;
+    const title = scope.kind === "house" ? "House times" : scope.kind === "mode" ? `${scope.mode.name}: ${scope.at.place === "house" ? "Whole house" : scope.name}` : scope.name;
     return `<button class="link" data-action="to" data-path="schedule">‹ All schedules</button><h2 style="margin:0">${esc(title)}</h2>${copySheet(this)}${this._schedulePage()}`;
   }
 

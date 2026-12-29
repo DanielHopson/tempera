@@ -1,6 +1,7 @@
 /* The Schedule tab: every schedule in one place, and copying between them. */
-import { DAY_MODES, SHORT, WEEK, copyDay, copyTimes, daySegments, esc, fitsMode, groupOf, headed, hhmm, inferDayMode, menuRow,
-  typeColour, typeTemp } from "./tempera-lib.js?v=0.12.0";
+import { DAY_MODES, SHORT, WEEK, asWeek, clone, copyDay, copyTimes, daySegments, esc, fitsMode, groupOf, headed, hhmm,
+  inferDayMode, modeContext, modeSetting, typeColour, typeTemp } from "./tempera-lib.js?v=0.13.0";
+import { read, write } from "./tempera-modes.js?v=0.13.0";
 
 const DAY_NAMES = [...SHORT, "Bank hol"];
 const DAY_KEYS = [...WEEK, "bank_holiday"];
@@ -17,14 +18,14 @@ function source(panel, scope) {
   return g?.share.includes("times") ? `From the ${g.name} group` : "Same as the house";
 }
 
-function bar(panel, values) {
+function bar(panel, values, context) {
   const day = DAY_KEYS[panel.viewDay];
   const rows = values.ranges?.[day] || [];
   const colour = (t) => (typeof t === "string" ? typeColour(t) : "#d9480f");
   const segments = daySegments(rows, values.base ?? "eco");
   const label = segments.map((x) => `${hhmm(x.from)} ${x.t}`).join(", ");
   return `<div class="daybar" role="img" aria-label="${esc(label)}" title="${esc(label)}">${segments.map((x) => {
-    const temp = typeTemp(panel.cfg, values, x.t), wide = x.to - x.from;
+    const temp = typeTemp(panel.cfg, values, x.t, context), wide = x.to - x.from;
     const faint = x.t === (values.base ?? "eco") ? "opacity:.45;" : "";
     return `<span style="width:${(wide / 1440) * 100}%;background:${colour(x.t)};${faint}">${wide >= 150 ? `${temp}°` : ""}</span>`;
   }).join("")}</div>`;
@@ -39,15 +40,87 @@ function row(panel, key, title) {
     ${bar(panel, panel._values(scope))}</div>`;
 }
 
+// ------------------------------------------------------------------ a mode's schedule
+
+/** "m:<mode>:<house | g:id | r:id>" taken apart. */
+export function splitModeKey(key) {
+  const [, modeId, place] = /^m:([^:]+):(.+)$/.exec(key) || [];
+  if (!modeId) return null;
+  const [kind, id] = place.split(/:(.*)/);
+  return { modeId, place, table: place === "house" ? "house" : kind === "g" ? "groups" : "rooms", id: id || "" };
+}
+
+function placeIds(panel, scope) {
+  if (scope.kind === "group") return { group: scope.group.id };
+  if (scope.kind !== "room") return {};
+  const floors = panel._floors();
+  return { room: scope.room.id, group: scope.room.group, floor: panel._floorOf(scope.room, floors) };
+}
+
+/** What one place really does in a mode: whether the times are its own, the week of times and a few words. */
+export function inMode(panel, modeId, place) {
+  const modes = panel.cfg.house_modes;
+  const mode = modes.find((m) => m.id === modeId);
+  const at = splitModeKey(`m:${modeId}:${place}`);
+  const scope = panel._scopeFrom(place);
+  const own = read(mode, at.table, at.id);
+  const { found, mode: from, scope: level } = modeSetting(modes, modeId, placeIds(panel, scope));
+  const values = clone(panel._values(scope));
+  if (found) {
+    const week = asWeek(found);
+    delete values.bank_holiday_follows;
+    delete values.day_mode;
+    Object.assign(values, week);
+  }
+  const where = { rooms: "this room", groups: "the group", floors: "the floor", house: "the whole house" }[level];
+  let words;
+  if (own?.target !== undefined) words = `${typeof own.target === "number" ? `${own.target}°` : own.target} all day in this mode`;
+  else if (own) words = own.follow ? "Set to use the main schedule" : "Own times for this mode";
+  else if (!found) words = "From the main schedule";
+  else {
+    const all = found.target === undefined ? "Times" : typeof found.target === "number" ? `${found.target}° all day` : `${found.target} all day`;
+    words = `${all}, set for ${where}${from !== mode ? ` in ${from.name}` : ""}`;
+  }
+  return { scope, mode, own, found, values, words, context: modeContext(modes, modeId) };
+}
+
+/** The label of the button that removes a place's own times. */
+export function backLabel(panel, modeId, place) {
+  const copy = clone(panel.cfg.house_modes);
+  const at = splitModeKey(`m:${modeId}:${place}`);
+  write(copy.find((m) => m.id === modeId), at.table, at.id, null);
+  return modeSetting(copy, modeId, placeIds(panel, panel._scopeFrom(place))).found ? "Remove own times" : "Back to main";
+}
+
+function modeRow(panel, place, title) {
+  const m = inMode(panel, panel.schedMode, place);
+  const key = esc(`m:${panel.schedMode}:${place}`);
+  const mine = m.own && !m.own.follow;
+  const buttons = mine
+    ? `<button class="btn secondary small" data-action="modeback" data-scope="${key}">${backLabel(panel, panel.schedMode, place)}</button>
+       <button class="btn small" data-action="edittimes" data-scope="${key}">Edit</button>`
+    : `<button class="btn secondary small" data-action="modeown" data-scope="${key}">Set own times</button>`;
+  return `<div class="card">
+    <div class="between" style="flex-wrap:wrap"><div style="min-width:0;flex:1"><b>${esc(title || m.scope.name)}</b><div class="muted">${esc(m.words)}${mine ? "" : " (read only)"}</div></div>${buttons}</div>
+    ${bar(panel, m.values, m.context)}</div>`;
+}
+
 export function overviewPage(panel) {
-  const groups = panel.cfg.groups.filter((g) => g.share.includes("times"));
+  const modes = panel.cfg.house_modes || [];
+  if (!modes.some((m) => m.id === panel.schedMode)) panel.schedMode = "";
+  const mode = modes.find((m) => m.id === panel.schedMode);
+  const draw = mode ? modeRow : row;
+  const groups = panel.cfg.groups.filter((g) => g.share.includes("times") || mode?.groups?.[g.id]);
+  const pick = modes.length ? `<div class="wrap" role="group" aria-label="Which schedule">${[{ id: "", name: "Main" }, ...modes].map((m) =>
+    `<button class="chip ${m.id === panel.schedMode ? "on" : ""}" aria-pressed="${m.id === panel.schedMode}" data-action="schedmode" data-id="${esc(m.id)}">${esc(m.name)}</button>`).join("")}</div>` : "";
+  const note = !mode ? "" : `<div class="banner">What happens while ${esc(mode.name)} is on, at ${esc(mode.name)} temperatures. Rows marked read only change when you change what they come from.</div>`;
   const floors = panel._floors();
   const rooms = panel.cfg.rooms.map((r) => ({ id: r.id, floor: floors.find((f) => f.id === panel._floorOf(r, floors))?.name || "", group_id: r.group }));
   const hours = `<div class="between muted" style="font-size:11px;padding:0 12px"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>`;
-  return `<div class="wrap" style="gap:4px">${DAY_NAMES.map((n, i) => `<button class="chip ${i === panel.viewDay ? "on" : ""}" style="flex:1;padding:0 2px;border-radius:8px" data-action="viewday" data-idx="${i}">${n}</button>`).join("")}</div>
-    ${hours}${row(panel, "house", "House times")}
-    ${groups.length ? `<h2 style="margin:6px 0 0;font-size:18px">Groups</h2>${groups.map((g) => row(panel, `g:${g.id}`, g.name)).join("")}` : ""}
-    ${headed(rooms, panel.cfg.groups, "floor").map((h) => `${h.floor ? `<h2 style="margin:6px 0 0;font-size:18px">${esc(h.floor)}</h2>` : ""}${row(panel, `r:${h.room.id}`)}`).join("")}`;
+  return `${pick}${note}<div class="wrap" style="gap:4px">${DAY_NAMES.map((n, i) => `<button class="chip ${i === panel.viewDay ? "on" : ""}" style="flex:1;padding:0 2px;border-radius:8px" data-action="viewday" data-idx="${i}">${n}</button>`).join("")}</div>
+    ${hours}${draw(panel, "house", mode ? "Whole house" : "House times")}
+    ${groups.length ? `<h2 style="margin:6px 0 0;font-size:18px">Groups</h2>${groups.map((g) => draw(panel, `g:${g.id}`, g.name)).join("")}` : ""}
+    ${headed(rooms, panel.cfg.groups, "floor").map((h) => `${h.floor ? `<h2 style="margin:6px 0 0;font-size:18px">${esc(h.floor)}</h2>` : ""}${draw(panel, `r:${h.room.id}`)}`).join("")}`;
 }
 
 // ------------------------------------------------------------------ copying
@@ -85,6 +158,28 @@ export function scheduleAction(panel, d) {
   const c = panel.copy;
   switch (d.action) {
     case "viewday": panel.viewDay = Number(d.idx); break;
+    case "schedmode": panel.schedMode = d.id; panel.copy = null; break;
+    case "modeown": {
+      const at = splitModeKey(d.scope);
+      const m = inMode(panel, at.modeId, at.place);
+      const week = m.found ? asWeek(m.found) : {
+        ranges: clone(m.values.ranges || {}), base: m.values.base ?? "eco",
+        ...(m.values.day_mode ? { day_mode: m.values.day_mode } : {}),
+        ...(m.values.bank_holiday_follows ? { bank_holiday_follows: m.values.bank_holiday_follows } : {}),
+      };
+      write(m.mode, at.table, at.id, { week });
+      return panel.to(`schedule/${d.scope}`);
+    }
+    case "modeback": {
+      const at = splitModeKey(d.scope);
+      const mode = panel.cfg.house_modes.find((x) => x.id === at.modeId);
+      const name = panel._scopeFrom(at.place).name;
+      if (!confirm(`Remove the times ${name} has for ${mode.name}?`)) break;
+      write(mode, at.table, at.id, null);
+      panel.msg = { kind: "ok", text: `${name} no longer has its own times for ${mode.name}. Press Save to keep it.` };
+      if (panel.sub) return panel.to("schedule");
+      break;
+    }
     case "copyopen": panel.copy = { from: d.scope, to: new Set() }; panel.msg = null; break;
     case "copyclose": panel.copy = null; break;
     case "copypick": c.to.has(d.scope) ? c.to.delete(d.scope) : c.to.add(d.scope); break;

@@ -31,12 +31,54 @@ export function newModeError(name, existing) {
 }
 
 /** Names of everything whose times use a mode. */
+/** What a house mode says at one place, the way the engine reads it: the mode before what it starts from,
+ * and within each the room, then its group, floor and the whole house. `found` is null for the normal schedule. */
+export function modeSetting(modes, modeId, { room, group, floor } = {}) {
+  const seen = new Set();
+  let mode = modes.find((m) => m.id === modeId);
+  while (mode && !seen.has(mode.id)) {
+    seen.add(mode.id);
+    const places = [["rooms", room], ["groups", group], ["floors", floor]];
+    for (const [scope, key] of places) {
+      const found = key ? mode[scope]?.[key] : null;
+      if (found) return { found: found.follow ? null : found, mode, scope };
+    }
+    if (mode.house) return { found: mode.house.follow ? null : mode.house, mode, scope: "house" };
+    const base = mode.base;
+    mode = modes.find((m) => m.id === base);
+  }
+  return { found: null, mode: null, scope: null };
+}
+
+/** Which temperature column a mode uses. */
+export function modeContext(modes, modeId) {
+  const seen = new Set();
+  let mode = modes.find((m) => m.id === modeId);
+  while (mode && !seen.has(mode.id)) {
+    if (mode.context) return mode.context;
+    seen.add(mode.id);
+    const base = mode.base;
+    mode = modes.find((m) => m.id === base);
+  }
+  return "home";
+}
+
+/** Any setting as a week of times, to show it or to start editing from it. */
+export function asWeek(setting) {
+  if (setting.week) return clone(setting.week);
+  if (!setting.ranges) return { ranges: {}, base: setting.target };
+  const ranges = Object.fromEntries([...WEEK, "bank_holiday"].map((d) => [d, clone(setting.ranges)]));
+  return { ranges, base: setting.base ?? "eco", bank_holiday_follows: "own" };
+}
+
 export function roomsUsing(cfg, mode) {
-  const uses = (s) => !!s && (s.base === mode || s.unoccupied_mode === mode || Object.values(s.ranges || {}).some((rows) => rows.some((x) => x[2] === mode)));
+  const uses = (s) => !!s && (s.base === mode || s.unoccupied_mode === mode || Object.values(Array.isArray(s.ranges) ? { all: s.ranges } : s.ranges || {}).some((rows) => rows.some((x) => x[2] === mode)));
   return [
     ...(uses(cfg.room_defaults) ? ["the house defaults"] : []),
     ...(cfg.groups || []).filter((g) => uses(g.settings)).map((g) => `the ${g.name} group`),
     ...(cfg.rooms || []).filter(uses).map((r) => r.name),
+    ...(cfg.house_modes || []).filter((m) => [m.house, ...["rooms", "groups", "floors"].flatMap((k) => Object.values(m[k] || {}))]
+      .some((s) => !!s && (s.target === mode || uses(s) || uses(s.week)))).map((m) => `the ${m.name} mode`),
   ];
 }
 
@@ -282,8 +324,9 @@ export function typeTemp(cfg, settings, target, context = "home") {
   if (typeof target === "number" || (target !== "" && !isNaN(Number(target)))) return Number(target);
   return settings?.temp_overrides?.[target]?.[context] ?? cfg.params?.house_temps?.[target]?.[context] ?? 14;
 }
-export function nearestType(cfg, settings, types, temp) {
-  return types.reduce((best, t) => (Math.abs(typeTemp(cfg, settings, t) - temp) < Math.abs(typeTemp(cfg, settings, best) - temp) ? t : best), types[0]);
+export function nearestType(cfg, settings, types, temp, context) {
+  const off = (t) => Math.abs(typeTemp(cfg, settings, t, context) - temp);
+  return types.reduce((best, t) => (off(t) < off(best) ? t : best), types[0]);
 }
 const COLOURS = { comfort: "#b23c00", boost: "#c62828", trickle: "#8a5a00", setpoint: "#6a1b9a", eco: "#2e7d32", frost: "#1565c0" };
 const SPARE = ["#8a5a00", "#00695c", "#ad1457", "#455a64"];

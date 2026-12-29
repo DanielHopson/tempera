@@ -1,5 +1,5 @@
 /* The Modes page: add, copy, change and delete house modes. */
-import { clone, esc, houseControl, menuRow, modeNames, slugify, tip } from "./tempera-lib.js?v=0.12.0";
+import { clone, esc, houseControl, menuRow, modeNames, slugify, tip } from "./tempera-lib.js?v=0.13.0";
 
 const CONTEXT_LABEL = [["home", "At home"], ["away", "Away"], ["holiday", "On holiday"]];
 const WHO_LABEL = [["rooms", "Anyone who can change every room"], ["everyone", "Everyone"], ["admins", "Admins only"], ["people", "Chosen people"]];
@@ -17,9 +17,9 @@ function fromBase(modes, mode, key, fallback) {
   return fallback;
 }
 
-const read = (mode, scope, key) => (scope === "house" ? mode.house : mode[scope]?.[key]) || null;
+export const read = (mode, scope, key) => (scope === "house" ? mode.house : mode[scope]?.[key]) || null;
 
-function write(mode, scope, key, setting) {
+export function write(mode, scope, key, setting) {
   if (scope === "house") {
     if (setting) mode.house = setting; else delete mode.house;
     return;
@@ -29,7 +29,7 @@ function write(mode, scope, key, setting) {
   if (!Object.keys(table).length) delete mode[scope];
 }
 
-const kindOf = (s) => (!s ? "" : s.follow ? "follow" : s.ranges ? "ranges" : typeof s.target === "number" ? "temp" : `type:${s.target}`);
+const kindOf = (s) => (!s ? "" : s.follow ? "follow" : s.week ? "week" : s.ranges ? "ranges" : typeof s.target === "number" ? "temp" : `type:${s.target}`);
 
 function setting(panel, i, mode, scope, key, label, hint = "") {
   const s = read(mode, scope, key);
@@ -38,10 +38,13 @@ function setting(panel, i, mode, scope, key, label, hint = "") {
   const based = mode.base && mode.base !== "schedule";
   const unset = scope !== "house" && (mode.house || !based) ? "Same as whole house" : based ? "Same as the mode it starts from" : "Normal schedule";
   // without a base, leaving the whole house unset already means the normal schedule
-  const choices = [["", unset], ...(unset === "Normal schedule" && s?.follow !== "schedule" ? [] : [["follow", "Normal schedule"]]), ...types.map((t) => [`type:${t}`, `${t} all day`]), ["temp", "A set temperature"], ["ranges", "Its own times"]];
+  const choices = [["", unset], ...(unset === "Normal schedule" && s?.follow !== "schedule" ? [] : [["follow", "Normal schedule"]]), ...types.map((t) => [`type:${t}`, `${t} all day`]), ["temp", "A set temperature"], ["ranges", "Its own times"], ...(s?.week ? [["week", "Times set on the Schedule tab"]] : [])];
   let extra = "";
   if (s && typeof s.target === "number") {
     extra = `<label class="f"><span>Temperature (°C)</span><input type="number" step="0.5" value="${s.target}" ${data} data-what="temp"></label>`;
+  } else if (s?.week) {
+    const place = scope === "house" ? "house" : scope === "rooms" ? `r:${key}` : scope === "groups" ? `g:${key}` : "";
+    if (place) extra = `<button class="link" data-action="to" data-path="schedule/${esc(`m:${mode.id}:${place}`)}">Edit these times ›</button>`;
   } else if (s?.ranges) {
     const pickType = (what, value, row) => `<select ${data} data-what="${what}" data-row="${row}" aria-label="Temperature type">${options(types.map((t) => [t, t]), value)}</select>`;
     extra = s.ranges.map(([from, to, target], row) => `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
@@ -75,6 +78,7 @@ function modeCard(panel, mode, i) {
   return `<div class="card">
     <label class="f"><span>Name</span><input type="text" value="${esc(mode.name)}" ${data("name")}></label>
     <label class="f"><span>Starts from</span><select ${data("base")}>${options(bases, mode.base || "schedule")}</select><small>Anything this mode does not set comes from here</small></label>
+    <button class="btn secondary" data-action="modeschedule" data-id="${esc(mode.id)}">See this mode's schedule ›</button>
     ${set("house", "", "Whole house", "What every room does, unless its floor, group or room is set below")}
     ${places ? note("A room beats its group, and a group beats its floor.") : ""}
     ${places}
