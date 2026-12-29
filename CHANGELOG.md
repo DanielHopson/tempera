@@ -3,6 +3,15 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.12.0 - 29 December 2026
+
+One Tempera in the sidebar.
+
+- **Tempera Admin** is no longer a separate sidebar entry. Its tabs are in **Tempera** for those allowed to use them,
+  and old links to it still work.
+- The first tab is now **Rooms**, with two views: **Control**, the whole-house card with every room's buttons, and
+  **Detail**, the list with each room's status and graph. Each screen remembers the one you used last.
+
 ## 0.11.1 - 29 December 2026
 
 - The Tempera rooms card puts groups side by side on wide screens, and only starts a new row when there is no room.

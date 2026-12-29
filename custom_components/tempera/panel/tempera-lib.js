@@ -445,6 +445,7 @@ export const STYLE = `
   nav button { flex:1; padding:14px 0 11px; background:none; border:0; border-bottom:3px solid transparent; font:inherit; color:var(--secondary-text-color); cursor:pointer; }
   nav button.active { color:var(--primary-text-color); font-weight:700; border-bottom-color:var(--primary-color); }
   main { padding:12px; max-width:720px; margin:0 auto; display:flex; flex-direction:column; gap:10px; }
+  main.wide { max-width:1400px; }
   .banner { padding:10px 14px; border-radius:10px; background:var(--card-background-color,#fff); border-left:5px solid var(--info-color, #1976d2); font-size:14px; }
   .banner.warn { border-left-color:var(--warning-color, #e65100); }
   .banner.err { border-left-color:var(--error-color, #b71c1c); }

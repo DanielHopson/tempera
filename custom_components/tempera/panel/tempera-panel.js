@@ -1,16 +1,23 @@
 /* Tempera panels: plain ES module web components, no build step.
- * - <tempera-home-panel>  : the rooms, for everyone
+ * - <tempera-home-panel>  : the rooms, for everyone, as Control (the rooms card) or Detail
  * - <tempera-admin-panel> : schedule, modes, insights and setup for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.11.1";
-import { Base } from "./tempera-base.js?v=0.11.1";
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.12.0";
+import "./tempera-cards-home.js?v=0.12.0";
+import { Base } from "./tempera-base.js?v=0.12.0";
 import { activeType, advanceLabel, headed, HOUSE_ACTIONS, helpPanel, houseControl, houseMessage, keepState, ROOM_TABS, subTabs,
   STYLE, addDays, cap, dayGraph, duration, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.11.1";
+} from "./tempera-lib.js?v=0.12.0";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
+const VIEWS = [["control", "Control"], ["detail", "Detail"]];
+const VIEW_KEY = "tempera-rooms-view";
+/** Which Rooms view this screen used last. */
+function keptView() {
+  try { return localStorage.getItem(VIEW_KEY) === "detail" ? "detail" : "control"; } catch (_e) { return "control"; }
+}
 
 const sameDay = (a, b) => a.toDateString() === b.toDateString();
 /** "21:30", or "07:00 tomorrow". */
@@ -47,6 +54,8 @@ class TemperaHomePanel extends Base {
   constructor() {
     super();
     this.view = "rooms";
+    this.roomsAs = keptView();
+    this.card = null;
     this.roomId = null;
     this.offset = 0;
     this.cursor = null;
@@ -62,6 +71,7 @@ class TemperaHomePanel extends Base {
     this._hass = h;
     if (first) this._start();
     else this._menu();
+    if (this.card) this.card.hass = h;
   }
   set route(r) {
     const [, view, id] = (r?.path || "").split("/");
@@ -77,6 +87,7 @@ class TemperaHomePanel extends Base {
     clearInterval(this._t);
     this._t = null;
     this._hass = null;
+    this.card = null;
   }
   async _start() {
     if (!this._bound) {
@@ -160,6 +171,12 @@ class TemperaHomePanel extends Base {
       return msg ? this._do(msg) : undefined;
     }
     switch (action) {
+      case "view": {
+        this.roomsAs = b.dataset.sub;
+        try { localStorage.setItem(VIEW_KEY, this.roomsAs); } catch (_e) { /* not kept */ }
+        this.helpOpen = false;
+        return this._refresh(true);
+      }
       case "nav": return tab === "home" ? this._open("/tempera", "rooms") : this._go(`/tempera-admin/${tab}`);
       case "help": this.helpOpen = !this.helpOpen; return this._render(true);
       case "home": return this._open("/tempera", "rooms");
@@ -244,15 +261,30 @@ class TemperaHomePanel extends Base {
     let body = "";
     if (this._error) body += `<div class="banner err">${esc(this._error)}</div>`;
     if (!s) body += `<p class="muted">Loading…</p>`;
-    else body += this.view === "room" && this._room(this.roomId) ? this._roomView(this._room(this.roomId)) : this._roomsView();
+    else if (this.view === "room" && this._room(this.roomId)) body += this._roomView(this._room(this.roomId));
+    else body += subTabs(VIEWS, this.roomsAs, "view") + (this.roomsAs === "control" ? `<div id="control"></div>` : this._roomsView());
+    const wide = this.view === "rooms" && this.roomsAs === "control" ? "wide" : "";
     const nav = s?.admin ? this._nav("home") : "";
     const help = helpPanel(this.view === "room" ? "room" : "home", this.helpOpen);
-    const html = `<style>${STYLE}</style>${this._header("Tempera", this.helpOpen)}${nav}<main>${help}${body}</main>`;
+    const html = `<style>${STYLE}</style>${this._header("Tempera", this.helpOpen)}${nav}<main class="${wide}">${help}${body}</main>`;
     if (html !== this._html) {
       this._html = html;
       keepState(this.shadowRoot, () => { this.shadowRoot.innerHTML = html; });
     }
+    this._placeCard();
     this._menu();
+  }
+
+  /** The Control view is the rooms card itself, kept between redraws so it does not reload. */
+  _placeCard() {
+    const slot = this.shadowRoot.getElementById("control");
+    if (!slot) { this.card = null; return; }
+    if (!this.card) {
+      this.card = document.createElement("tempera-rooms-card");
+      this.card.setConfig({});
+      this.card.hass = this._hass;
+    }
+    if (this.card.parentNode !== slot) slot.append(this.card);
   }
 
   _roomsView() {
@@ -335,7 +367,7 @@ class TemperaHomePanel extends Base {
       : d?.forecast ? "Predicted from the forecast" : "Predicted, if it stays this cold outside";
     const holds = [["next", "Next change"], ["1h", "1 hour"], ["3h", "3 hours"], ["time", "A time"]];
     return `
-      <button class="link" data-action="home">‹ Home</button>
+      <button class="link" data-action="home">‹ Rooms</button>
       <label class="f"><span>Room</span><select id="room">${[...new Set(s.rooms.map((x) => x.floor))].map((f) => { const opts = s.rooms.filter((x) => x.floor === f).map((x) => `<option value="${esc(x.id)}" ${x.id === r.id ? "selected" : ""}>${esc(x.name)}</option>`).join(""); return s.rooms.some((x) => x.floor) ? `<optgroup label="${esc(f || "Other")}">${opts}</optgroup>` : opts; }).join("")}</select></label>
       ${s.admin ? subTabs(ROOM_TABS, "now", "roomtab") : ""}
       ${warnings(r).map((w) => `<div class="alert" role="status">${esc(w)}</div>`).join("")}

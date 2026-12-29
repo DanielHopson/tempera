@@ -1,4 +1,4 @@
-"""Registers the two sidebar panels: Tempera (everyone) and Tempera Admin (admins and named users)."""
+"""Registers the Tempera sidebar entry, and the unlisted page behind its admin tabs."""
 from __future__ import annotations
 
 import pathlib
@@ -15,7 +15,7 @@ JS_FILE = "tempera-panel.js"
 CARDS_FILE = "tempera-cards.js"
 MORE_CARDS_FILE = "tempera-cards-more.js"
 ROOMS_CARD_FILE = "tempera-cards-home.js"
-VERSION = "0.11.1"  # bump to bust the browser cache when the panel JS changes
+VERSION = "0.12.0"  # bump to bust the browser cache when the panel JS changes
 
 
 async def async_register(hass: "HomeAssistant") -> None:
@@ -29,15 +29,15 @@ async def async_register(hass: "HomeAssistant") -> None:
         await hass.http.async_register_static_paths([StaticPathConfig(STATIC_URL, str(PANEL_DIR), cache_headers=False)])
         hass.data[f"{DOMAIN}_static"] = True
     module_url = f"{STATIC_URL}/{JS_FILE}?v={VERSION}"
-    # Both panels are visible in the sidebar to every user; the admin panel's data is gated by the
-    # backend (websocket), so non-admins who open it see only an access message.
+    # One sidebar entry. The admin tabs live at their own address, which has no title so that it stays
+    # out of the sidebar. Its data is gated by the backend (websocket).
     await panel_custom.async_register_panel(
         hass, webcomponent_name="tempera-home-panel", frontend_url_path="tempera",
         module_url=module_url, sidebar_title="Tempera", sidebar_icon="mdi:radiator", require_admin=False,
     )
     await panel_custom.async_register_panel(
         hass, webcomponent_name="tempera-admin-panel", frontend_url_path="tempera-admin",
-        module_url=module_url, sidebar_title="Tempera Admin", sidebar_icon="mdi:cog-outline", require_admin=False,
+        module_url=module_url, require_admin=False,
     )
     for file in (CARDS_FILE, MORE_CARDS_FILE, ROOMS_CARD_FILE):  # the dashboard cards
         add_extra_js_url(hass, f"{STATIC_URL}/{file}?v={VERSION}")
