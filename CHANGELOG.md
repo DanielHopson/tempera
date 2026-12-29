@@ -3,6 +3,11 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.11.1 - 29 December 2026
+
+- The Tempera rooms card puts groups side by side on wide screens, and only starts a new row when there is no room.
+  Phones look as before.
+
 ## 0.11.0 - 29 December 2026
 
 A new dashboard card for the whole house.

@@ -1,8 +1,8 @@
 /* - tempera-rooms-card : the whole house built from your floors, groups and rooms. Nothing to set up.
  * Plain ES module, no build step. What may be changed is enforced by the backend; this file only draws.
  */
-import { TemperaHouseCard, STYLE, advanceLabel, cap, clock, deg, define, esc, nextChange } from "./tempera-cards.js?v=0.11.0";
-import { headed, typeColour } from "./tempera-lib.js?v=0.11.0";
+import { TemperaHouseCard, STYLE, advanceLabel, cap, clock, deg, define, esc, nextChange } from "./tempera-cards.js?v=0.11.1";
+import { headed, typeColour } from "./tempera-lib.js?v=0.11.1";
 
 const ICON = {
   comfort: "M7 10V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3M3 12a2 2 0 0 1 4 0v2h10v-2a2 2 0 0 1 4 0v5H3zM5 17v2M19 17v2",
@@ -16,7 +16,7 @@ const ICON = {
 const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[name] || ICON.other}"/></svg>`;
 
 const CSS = `
-  ha-card { padding:12px; }
+  ha-card { display:block; padding:12px; container-type:inline-size; }
   .top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
   .pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:20px; background:var(--divider-color); font-size:12px; font-weight:600; white-space:nowrap; }
   .pill.on { background:#e64a19; color:#fff; }
@@ -27,6 +27,13 @@ const CSS = `
   .floorhead h3 { margin:0; font-size:17px; font-weight:500; }
   .grouphead { margin:10px 0 0; font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--secondary-text-color); }
   .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:8px; margin-top:8px; }
+  .blocks { display:flex; flex-wrap:wrap; column-gap:20px; align-items:flex-start; }
+  .block { flex:var(--n) 1 calc(var(--n) * 168px - 8px); max-width:calc(var(--n) * 228px - 8px); min-width:0; }
+  .block .grid { grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); }
+  @container (max-width:500px) {
+    .block { flex-basis:100%; max-width:none; }
+    .block .grid { grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); }
+  }
   .tile { border:1px solid var(--divider-color); border-radius:14px; padding:10px; min-width:0; display:flex; flex-direction:column; gap:6px; }
   .tile.heating { border-color:#e64a19; background:rgba(230,74,25,.07); }
   .tile.off { opacity:.65; }
@@ -129,15 +136,19 @@ export class TemperaRoomsCard extends TemperaHouseCard {
     else if (!this.state) body = `<div class="muted">Loading…</div>`;
     else {
       const rows = headed(this._rooms(), this.state.groups, this.config.group_by || "both");
-      let out = "", open = false;
+      // one block per group, so that groups sit side by side where the screen is wide enough
+      const floors = [];
       for (const h of rows) {
-        if (h.floor || h.group) { if (open) out += "</div>"; open = false; }
-        if (h.floor) out += `<div class="floorhead"><h3>${esc(h.floor)}</h3></div>`;
-        if (h.group) out += `<div class="grouphead">${esc(h.group)}</div>`;
-        if (!open) { out += `<div class="grid">`; open = true; }
-        out += this._tile(h.room);
+        if (h.floor || !floors.length) floors.push({ name: h.floor, blocks: [] });
+        const blocks = floors.at(-1).blocks;
+        if (h.floor || h.group || !blocks.length) blocks.push({ name: h.group, rooms: [] });
+        blocks.at(-1).rooms.push(h.room);
       }
-      body = this._head() + out + (open ? "</div>" : "");
+      const block = (b) => `<div class="block" style="--n:${b.rooms.length}">${b.name ? `<div class="grouphead">${esc(b.name)}</div>` : ""}
+        <div class="grid">${b.rooms.map((r) => this._tile(r)).join("")}</div></div>`;
+      const out = floors.map((f) => `${f.name ? `<div class="floorhead"><h3>${esc(f.name)}</h3></div>` : ""}
+        <div class="blocks">${f.blocks.map(block).join("")}</div>`).join("");
+      body = this._head() + out;
     }
     this._paint(`<ha-card class="${this.labels ? "labels" : ""}">${body}</ha-card>`);
   }
