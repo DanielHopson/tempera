@@ -92,6 +92,16 @@ def async_register(hass: "HomeAssistant") -> None:
             return
         connection.send_result(msg["id"], _view(coord, connection))
 
+    @websocket_api.websocket_command(
+        {vol.Required("type"): "tempera/room_off", vol.Required("room_id"): str, vol.Required("off"): bool}
+    )
+    @websocket_api.async_response
+    async def ws_room_off(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if coord and _may(coord, connection, msg, "temporary"):
+            await coord.async_room_off([msg["room_id"]], msg["off"], connection.user.name or "a card")
+            connection.send_result(msg["id"], _view(coord, connection))
+
     def _when(text: str | None):
         """A time without a zone is Home Assistant's local time."""
         if not text:
@@ -357,6 +367,6 @@ def async_register(hass: "HomeAssistant") -> None:
             await coord.storage.async_save_config()
             connection.send_result(msg["id"], {"saved": True})
 
-    for cmd in (ws_state, ws_house_mode, ws_book_mode, ws_cancel_booking, ws_boost, ws_advance, ws_get_config, ws_learning, ws_learning_action, ws_save_config, ws_discover, ws_events, ws_rollups, ws_users, ws_set_admin_users,
+    for cmd in (ws_state, ws_house_mode, ws_book_mode, ws_cancel_booking, ws_boost, ws_room_off, ws_advance, ws_get_config, ws_learning, ws_learning_action, ws_save_config, ws_discover, ws_events, ws_rollups, ws_users, ws_set_admin_users,
                 ws_set_temperature, ws_edit_room, ws_get_permissions, ws_set_permissions, ws_day, ws_skip):
         websocket_api.async_register_command(hass, cmd)

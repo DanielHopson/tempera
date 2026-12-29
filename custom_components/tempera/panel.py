@@ -14,7 +14,8 @@ STATIC_URL = f"/{DOMAIN}_static"
 JS_FILE = "tempera-panel.js"
 CARDS_FILE = "tempera-cards.js"
 MORE_CARDS_FILE = "tempera-cards-more.js"
-VERSION = "0.10.0"  # bump to bust the browser cache when the panel JS changes
+ROOMS_CARD_FILE = "tempera-cards-home.js"
+VERSION = "0.11.0"  # bump to bust the browser cache when the panel JS changes
 
 
 async def async_register(hass: "HomeAssistant") -> None:
@@ -38,7 +39,7 @@ async def async_register(hass: "HomeAssistant") -> None:
         hass, webcomponent_name="tempera-admin-panel", frontend_url_path="tempera-admin",
         module_url=module_url, sidebar_title="Tempera Admin", sidebar_icon="mdi:cog-outline", require_admin=False,
     )
-    for file in (CARDS_FILE, MORE_CARDS_FILE):  # the dashboard cards
+    for file in (CARDS_FILE, MORE_CARDS_FILE, ROOMS_CARD_FILE):  # the dashboard cards
         add_extra_js_url(hass, f"{STATIC_URL}/{file}?v={VERSION}")
     hass.data[f"{DOMAIN}_panels"] = True
 
@@ -47,7 +48,7 @@ def async_unregister(hass: "HomeAssistant") -> None:
     from homeassistant.components import frontend
 
     if hass.data.pop(f"{DOMAIN}_panels", None):
-        for file in (CARDS_FILE, MORE_CARDS_FILE):
+        for file in (CARDS_FILE, MORE_CARDS_FILE, ROOMS_CARD_FILE):
             frontend.remove_extra_js_url(hass, f"{STATIC_URL}/{file}?v={VERSION}")
         frontend.async_remove_panel(hass, "tempera")
         frontend.async_remove_panel(hass, "tempera-admin")

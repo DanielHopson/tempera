@@ -1,6 +1,6 @@
 /* The Schedule tab: every schedule in one place, and copying between them. */
 import { DAY_MODES, SHORT, WEEK, copyDay, copyTimes, daySegments, esc, fitsMode, groupOf, headed, hhmm, inferDayMode, menuRow,
-  typeColour, typeTemp } from "./tempera-lib.js?v=0.10.0";
+  typeColour, typeTemp } from "./tempera-lib.js?v=0.11.0";
 
 const DAY_NAMES = [...SHORT, "Bank hol"];
 const DAY_KEYS = [...WEEK, "bank_holiday"];

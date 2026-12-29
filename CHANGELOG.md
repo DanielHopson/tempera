@@ -3,6 +3,18 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.11.0 - 29 December 2026
+
+A new dashboard card for the whole house.
+
+- **Tempera rooms** card: builds itself from your floors, groups and rooms. Add it and there is nothing to set up.
+- Each room has its temperature, + and -, a button for each temperature type, Boost, Advance, Return to schedule
+  and a power button. A room that is off stays at frost protection until you turn it on.
+- The house modes and the boiler's time on today are at the top.
+- A Labels button shows or hides the words under the icons. Each screen remembers its own choice. To start with
+  labels on, set `labels: true` on the card.
+- The other cards and the panel work as before.
+
 ## 0.10.0 - 28 December 2026
 
 A tidier panel.
