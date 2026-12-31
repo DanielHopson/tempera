@@ -625,6 +625,8 @@ const when = (iso) => new Date(iso).toLocaleString([], { weekday: "short", day: 
 const BOX = 'style="min-height:40px;font:inherit;max-width:100%"';
 const ROW = 'style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"';
 
+const POPUP = 'style="padding:16px;border-radius:12px;border:1px solid var(--divider-color,#ccc);max-width:min(340px,90vw);background:var(--card-background-color,#fff);color:var(--primary-text-color,#111);box-shadow:0 8px 32px rgba(0,0,0,.4)"';
+
 const PAUSES = [[30, "30 min"], [60, "1 hour"], [180, "3 hours"], [1440, "1 day"]];
 
 /** Turn all heating off for a while, or back on. */
@@ -635,11 +637,15 @@ export function pauseControl(hub) {
     return `<div ${ROW} role="status"><b style="flex:1">Heating off until ${esc(when(hub.paused_until))}</b>
       <button class="btn" data-action="unpause" ${off}>Resume now</button></div>`;
   }
-  return `<details data-key="pause" style="margin-top:8px"><summary>Heating off for a while</summary>
+  // a button opening a small window over the page; `popover` needs no script and closes on a tap outside it
+  return `<div ${ROW}><button class="btn secondary" popovertarget="tp-pause" ${off}>Heating off for a while…</button></div>
+    <div popover id="tp-pause" role="dialog" aria-label="Turn all heating off" ${POPUP}>
+    <b>Turn all heating off for</b>
     <div ${ROW}>${PAUSES.map(([m, label]) => `<button class="btn secondary" data-action="pause" data-minutes="${m}" ${off}>${label}</button>`).join("")}</div>
     <div ${ROW}><input type="number" min="1" step="1" value="2" data-house="pause-n" aria-label="How long" ${BOX.slice(0, -1)};width:5em">
     <select data-house="pause-unit" aria-label="Unit" ${BOX}><option value="1">minutes</option><option value="60" selected>hours</option><option value="1440">days</option></select>
-    <button class="btn secondary" data-action="pause-custom" ${off}>Turn off</button></div></details>`;
+    <button class="btn secondary" data-action="pause-custom" ${off}>Turn off</button></div>
+    <div ${ROW}><button class="btn secondary" popovertarget="tp-pause" popovertargetaction="hide">Cancel</button></div></div>`;
 }
 
 /** "Falls to about 16° by 07:00", from the forecast. */
@@ -653,6 +659,7 @@ export function lowText(low, now = new Date()) {
 /** The whole-house mode buttons, the end time of the mode that is on, and bookings. */
 export function houseControl(hub, { booking = true } = {}) {
   if (!hub.house_mode) return "";
+  const locked = hub.card_lock ? `<div role="status"><b>Locked: changes from cards are off.</b></div>` : "";
   const modes = hub.house_modes || [];
   const button = (m) => `<button class="btn ${hub.house_mode === m.id ? "" : "secondary"}" data-action="house" data-mode="${esc(m.id)}" aria-pressed="${hub.house_mode === m.id}" ${m.can ? "" : "disabled"}>${esc(m.name)}</button>`;
   const current = modes.find((m) => m.id === hub.house_mode);
@@ -667,7 +674,7 @@ export function houseControl(hub, { booking = true } = {}) {
     <div ${ROW}><span>From</span><input type="datetime-local" data-house="book-start" aria-label="From" ${BOX}></div>
     <div ${ROW}><span>To</span><input type="datetime-local" data-house="book-end" aria-label="To" ${BOX}>
     <button class="btn secondary" data-action="book">Book</button></div></details>`;
-  return `<div class="house" style="margin:8px 0"><div style="display:flex;gap:6px;flex-wrap:wrap">${modes.map(button).join("")}</div>${pauseControl(hub)}${end}${booked}${form}</div>`;
+  return locked + `<div class="house" style="margin:8px 0"><div style="display:flex;gap:6px;flex-wrap:wrap">${modes.map(button).join("")}</div>${pauseControl(hub)}${end}${booked}${form}</div>`;
 }
 
 export const HOUSE_ACTIONS = ["house", "house-until", "book", "unbook", "pause", "pause-custom", "unpause"];
@@ -829,8 +836,11 @@ export const ROOM_TABS = [["now", "Now"], ["times", "Times"], ["learning", "Lear
 /** Redraw without closing what was opened or losing what was typed into a booking. */
 export function keepState(root, draw) {
   const open = [...root.querySelectorAll("details[data-key]")].map((d) => [d.dataset.key, d.open]);
-  const typed = [...root.querySelectorAll('[data-house^="book-"]')].map((el) => [el.dataset.house, el.value]);
+  const typed = [...root.querySelectorAll('[data-house^="book-"], [data-house^="pause-"]')].filter((el) => el.tagName !== "BUTTON")
+    .map((el) => [el.dataset.house, el.value]);
+  const shown = [...root.querySelectorAll("[popover][id]")].filter((el) => el.matches(":popover-open")).map((el) => el.id);
   draw();
+  for (const id of shown) root.querySelector(`[popover][id="${id}"]`)?.showPopover();
   for (const [key, was] of open) {
     const d = root.querySelector(`details[data-key="${key}"]`);
     if (d) d.open = was;

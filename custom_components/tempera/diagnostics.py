@@ -18,6 +18,7 @@ def build(coord) -> dict[str, Any]:
         "config": config_to_dict(coord.config),
         "problems": coord.problems(),
         "failure": coord.failure,
+        "locks": sorted(coord.locks),
         "boiler": {**coord.boiler_state.to_dict(), "actual_on": coord.actual_boiler_on},
         "house": {k: v for k, v in coord.house.to_dict().items() if k != "bookings"},
         "rooms": {

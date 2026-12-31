@@ -8,7 +8,7 @@ HUB_SENSORS = ("last_decision", "boiler_starts_today", "boiler_run_today", "actu
                "actual_boiler_run_today", "oil_today")
 HUB_BINARY = ("boiler_would_fire", "observe_mode", "problem", "low_battery")
 ROOM_KEYS = ("mode", "setpoint", "demand", "climate", "advance", "boost", "resume")
-HUB_CONTROLS = ("house_mode", "holiday_return")
+HUB_CONTROLS = ("house_mode", "holiday_return", "dial_lock", "card_lock", "lock_everything")
 
 
 def zone_climate_key(kind: str, zone_id: str) -> str:

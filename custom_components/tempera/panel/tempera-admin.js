@@ -1,7 +1,7 @@
 /* Schedule, Modes, Insights, Setup and the admin tabs of a room.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.15.0";
+import { Base } from "./tempera-base.js?v=0.16.0";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, asWeek, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
@@ -9,9 +9,9 @@ import {
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
   ROOM_TABS, groupEvents, helpPanel, houseMessage, HOUSE_ACTIONS, keepState, menuRow, subTabs, tip,
-} from "./tempera-lib.js?v=0.15.0";
-import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.15.0";
-import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.15.0";
+} from "./tempera-lib.js?v=0.16.0";
+import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.16.0";
+import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.16.0";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
@@ -1326,13 +1326,13 @@ export class TemperaAdminPanel extends Base {
       ${num("Suggest after this many short gaps", "antibounce.trigger_count")}
       ${num("A gap is short under (min)", "antibounce.short_gap_min")}`)}`;
     const boiler = `${this._details("boiler", "Boiler", `
-      ${this._pick("Boiler switch", "boiler.switch_entity", ["switch", "input_boolean"], { hint: "Leave empty to run in shadow only" })}
+      ${this._pick("Boiler switch", "boiler.switch_entity", ["switch", "input_boolean"], { hint: "Leave empty to watch without switching the boiler" })}
       ${num("Rooms needed to fire", "boiler.activation_threshold")}
       ${num("Start delay (s)", "boiler.start_delay_s")}
-      ${num("Minimum run (min)", "boiler.min_run_min", 1, "Short-cycle protection")}
-      ${num("Minimum gap between runs (min)", "boiler.min_gap_min", 1, "Short-cycle protection")}
-      ${num("Keep-alive resend (s)", "boiler.keep_alive_s")}
-      ${num("Heartbeat timeout (s)", "boiler.heartbeat_timeout_s")}
+      ${num("Minimum run (min)", "boiler.min_run_min", 1, "Stops the boiler switching on and off too often")}
+      ${num("Minimum gap between runs (min)", "boiler.min_gap_min", 1, "Stops the boiler switching on and off too often")}
+      ${num("Repeat the boiler on command every (s)", "boiler.keep_alive_s")}
+      ${num("Turn the boiler off if Tempera stops responding for (s)", "boiler.heartbeat_timeout_s")}
       ${num("Valve % open before a room can call", "boiler.min_valve_pct")}
       ${num("Short run is under (min)", "boiler.short_run_min")}`)}`;
     const rest = `${this._details("behaviour", "Heating behaviour (whole house)", `
@@ -1340,7 +1340,7 @@ export class TemperaAdminPanel extends Base {
       ${num("…only when outside is at least (°C)", "params.coast_outdoor_temp", 0.5)}
       ${num("Keep-warm temperature (°C)", "params.trickle_target", 0.5)}
       ${num("Keep-warm starts this many min before a rise", "params.trickle_lead_minutes")}
-      ${num("Keep-warm hysteresis (°C)", "params.trickle_hysteresis", 0.1)}
+      ${num("Keep-warm carries on until this far above its temperature (°C)", "params.trickle_hysteresis", 0.1)}
       ${num("Longest warm-up (min)", "params.preheat_cap_minutes")}
       ${num("Warm-up looks ahead (min)", "params.preheat_horizon_minutes")}
       ${num("Cold below (°C)", "params.cold_outdoor_below", 0.5)}
@@ -1355,8 +1355,9 @@ export class TemperaAdminPanel extends Base {
       ${num("Skip warm-up if forecast high is at least (°C)", "params.forecast_skip_preheat_high", 0.5, "Not used yet")}`)}
     ${this._details("commands", "Valve commands", `
       ${num("Repeat an unanswered valve command after (s)", "driver.resend_seconds")}
-      ${num("Setpoint tolerance (°C)", "driver.setpoint_tolerance", 0.1)}
-      ${this._f("Valve setpoint strategy", "driver.setpoint_strategy", { type: "select", options: ["room_setpoint", "max_when_demand"] })}
+      ${num("A radiator temperature this close counts as correct (°C)", "driver.setpoint_tolerance", 0.1)}
+      ${this._f("Radiators show", "driver.setpoint_strategy", { type: "select", options: [["room_setpoint", "The room's temperature"], ["max_when_demand", "35° when heating, 4° when not"]] })}
+      ${num("Lock switches turn off after (hours)", "driver.lock_hours", 0.5, "0: stays on until you turn it off")}
       ${num("Exercise an idle valve after (days)", "driver.exercise_days", 1, "0: never. Done with the boiler off")}
       ${num("…for (min)", "driver.exercise_minutes")}
       ${num("…starting from (hour of day)", "driver.exercise_hour")}`)}`;

@@ -11,6 +11,8 @@ from .engine.room import RoomState, start_override
 
 SWITCH_FAULT_S = 120  # a boiler switch that has not done as asked, or not reported, for this long
 LOCK_RETRY = timedelta(minutes=5)
+LOCK_SETTLE = timedelta(minutes=1)
+LOCK_NAMES = {"dials": "radiator dials", "cards": "changes from cards"}
 OPEN_ENOUGH = 50.0  # an opening that counts as the valve having moved
 
 
@@ -18,7 +20,12 @@ class CareMixin:
     def _init_care(self, runtime: dict) -> None:
         self._dials: dict[tuple[str, str], Dial] = {}
         self._locked: set[str] = set(runtime.get("locked", []))  # child locks Tempera turned on
-        self._lock_tried: dict[str, datetime] = {}
+        self._lock_tried: dict[tuple[str, bool], datetime] = {}
+        # the two house-wide lock switches: name -> when it ends (None: until switched off)
+        self.locks: dict[str, datetime | None] = {
+            name: datetime.fromisoformat(saved["until"]) if saved.get("until") else None
+            for name, saved in runtime.get("locks", {}).items()
+        }
         self._last_open = {k: datetime.fromisoformat(v) for k, v in runtime.get("valve_open", {}).items()}
         self._exercising: dict[str, datetime] = {}
         self._switch_command: list | None = None  # [wanted on, since, seen done]
@@ -32,6 +39,7 @@ class CareMixin:
 
     def _care_runtime(self) -> dict:
         return {
+            "locks": {name: {"until": until.isoformat() if until else None} for name, until in self.locks.items()},
             "locked": sorted(self._locked),
             "valve_open": {k: v.isoformat() for k, v in self._last_open.items()},
             "outdoor_smoothed": None if self.outdoor_smoothed is None or self._smoothed_at is None
@@ -49,6 +57,43 @@ class CareMixin:
 
     # ------------------------------------------------------------ radiator dials and child locks
 
+    @property
+    def dials_locked(self) -> bool:
+        return "dials" in self.locks
+
+    @property
+    def cards_locked(self) -> bool:
+        return "cards" in self.locks
+
+    async def async_lock(self, on: bool, which: tuple[str, ...], who: str = "a switch") -> None:
+        """Lock or unlock radiator dials ("dials"), changes from cards ("cards") or both. With `lock_hours`
+        set, a lock ends by itself."""
+        now = self._now()
+        hours = self.config.driver.lock_hours
+        until = now + timedelta(hours=hours) if on and hours > 0 else None
+        for name in which:
+            if on:
+                self.locks[name] = until
+            else:
+                self.locks.pop(name, None)
+        if "dials" in which:
+            self._lock_tried.clear()  # act now, even just after the last change
+        ends = f" until {until:%H:%M}" if until else ""
+        what = " and ".join(LOCK_NAMES[name] for name in which)
+        self._log(Event(now, EventKind.LOCK, f"{what.capitalize()} {'locked' if on else 'unlocked'} by {who}{ends}",
+                        None, "lock", {}))
+        await self.async_refresh()
+        await self._save(force=True)
+
+    def _expire_locks(self, now: datetime) -> None:
+        for name, until in list(self.locks.items()):
+            if until and now >= until:
+                del self.locks[name]
+                if name == "dials":
+                    self._lock_tried.clear()
+                self._log(Event(now, EventKind.LOCK, f"{LOCK_NAMES[name].capitalize()} unlocked: the time was up",
+                                None, "lock", {}))
+
     def _forget_dials(self) -> None:
         """Take the next reading of every dial as the starting point, keeping what was sent."""
         self._dials = {k: Dial(None, d.sent) for k, d in self._dials.items()}
@@ -56,7 +101,7 @@ class CareMixin:
     def _watch_dials(self, now: datetime, settling: bool) -> None:
         """A radiator turned by hand holds the room there until its next scheduled change."""
         for rid, (rcfg, b) in self.config.rooms.items():
-            driven = rcfg.dial == "follow" and self.guard.allowed(rid)
+            driven = rcfg.dial == "follow" and not self.dials_locked and self.guard.allowed(rid)
             for trv in b.trvs:
                 key = (rid, trv.climate_id)
                 if not driven:
@@ -112,16 +157,20 @@ class CareMixin:
                 st = self._state(lock) if lock else None
                 if st is None or st.state not in ("on", "off"):
                     continue
-                want = rcfg.dial == "lock"
+                want = self.dials_locked or rcfg.dial == "lock"
                 if not want and lock not in self._locked:
                     continue
-                if st.state == ("on" if want else "off"):
+                asked_on = self._lock_tried.get((lock, True))
+                # a lock only just asked for may not show yet, so it is still sent the unlock
+                in_flight = not want and asked_on is not None and now - asked_on < LOCK_SETTLE
+                if st.state == ("on" if want else "off") and not in_flight:
                     if not want:
                         self._locked.discard(lock)
                     continue
-                if lock in self._lock_tried and now - self._lock_tried[lock] < LOCK_RETRY:
+                tried = self._lock_tried.get((lock, want))
+                if tried is not None and now - tried < LOCK_RETRY:
                     continue
-                self._lock_tried[lock] = now
+                self._lock_tried[(lock, want)] = now
                 if want:
                     self._locked.add(lock)
                 await self.guard.call("switch", "turn_on" if want else "turn_off", {"entity_id": lock},

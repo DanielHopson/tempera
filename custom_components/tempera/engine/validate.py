@@ -16,7 +16,7 @@ BOILER = {
 }
 DRIVER = {
     "resend_seconds": (0, 86400), "setpoint_tolerance": (0, 5), "exercise_days": (0, 365),
-    "exercise_minutes": (1, 60), "exercise_hour": (0, 23),
+    "exercise_minutes": (1, 60), "exercise_hour": (0, 23), "lock_hours": (0, 168),
 }
 PARAMS = {
     "coast_minutes": (0, 1440), "coast_outdoor_temp": (-30, 40), "trickle_target": (4, 30),

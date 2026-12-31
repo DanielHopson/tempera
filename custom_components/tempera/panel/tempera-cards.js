@@ -4,7 +4,7 @@
  * What may be changed, and within which limits, is enforced by the backend; this file only draws.
  */
 
-import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour } from "./tempera-lib.js?v=0.15.0";
+import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour } from "./tempera-lib.js?v=0.16.0";
 
 export const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -515,7 +515,7 @@ export class TemperaHouseCard extends TemperaOverviewCard {
       const rooms = this._rooms();
       body = `${this.config.show_house === false ? "" : this._boiler() + houseControl(this.state.hub)}
         ${this.state.hub.mode === "active" ? "" : `<div class="muted">Watching only: these buttons do not change the heating yet.</div>`}
-        ${rooms.some((r) => (r.can || []).includes("temporary")) ? "" : `<div class="muted">This login cannot change temperatures.</div>`}
+        ${rooms.some((r) => (r.can || []).includes("temporary")) || this.state.hub.card_lock ? "" : `<div class="muted">This login cannot change temperatures.</div>`}
         <div class="rooms">${this._headed(rooms).map((h) => headings(h) + this._houseRoom(h.room)).join("")}</div>`;
     }
     const title = this.config.title ?? "Heating";

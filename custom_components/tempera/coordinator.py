@@ -416,6 +416,7 @@ class TemperaCoordinator(CareMixin, LearningMixin):
         bh_yesterday = await self._bank_holiday(now.date() - timedelta(days=1))
 
         settling = (now - self._started_at).total_seconds() < STARTUP_GRACE_S
+        self._expire_locks(now)
         self._watch_dials(now, settling)
         rooms: dict[str, tuple[Any, RoomInputs, RoomState]] = {}
         for rid, (rcfg, b) in cfg.rooms.items():
@@ -668,6 +669,8 @@ class TemperaCoordinator(CareMixin, LearningMixin):
 
     def may_mode(self, user_id: str | None, is_admin: bool, mode_id: str) -> bool:
         """Who may switch a mode on; leaving a mode needs the same as starting it."""
+        if self.cards_locked and user_id is not None:
+            return False
         if is_admin or (user_id is not None and user_id in self.storage.config.get("admin_users", [])):
             return True
         if mode_id == SCHEDULE:
@@ -1092,8 +1095,13 @@ class TemperaCoordinator(CareMixin, LearningMixin):
     def permissions(self) -> dict[str, Any]:
         return self.storage.config.get("permissions") or default_permissions()
 
+    def is_tempera_admin(self, user_id: str | None, is_admin: bool) -> bool:
+        return is_admin or (user_id is not None and user_id in self.storage.config.get("admin_users", []))
+
     def can(self, user_id: str | None, is_admin: bool, room_id: str) -> set[str]:
-        tempera_admin = is_admin or (user_id is not None and user_id in self.storage.config.get("admin_users", []))
+        if self.cards_locked and user_id is not None:
+            return set()  # for everyone signed in, administrators too: unlock first
+        tempera_admin = self.is_tempera_admin(user_id, is_admin)
         return allowed(self.permissions(), user_id, tempera_admin, room_id)
 
     async def async_set_temperature(
@@ -1373,6 +1381,7 @@ class TemperaCoordinator(CareMixin, LearningMixin):
                 "mode_until": self.house.until.isoformat() if self.house.until else None,
                 "paused_until": self.house.paused_until.isoformat() if self.paused(self._now()) else None,
                 "can_pause": self.may_mode(user_id, is_admin, "off"),
+                "card_lock": self.cards_locked,
                 "house_modes": [{"id": SCHEDULE, "name": "Schedule", "can": self.may_mode(user_id, is_admin, SCHEDULE)},
                                 *({"id": m["id"], "name": m["name"], "can": self.may_mode(user_id, is_admin, m["id"])}
                                   for m in self.config.house_modes)],

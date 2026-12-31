@@ -39,6 +39,8 @@ def entity_base():
 
         async def _check_mode(self, mode_id: str) -> None:
             user = await self._person()
+            if user is not None and self.coord.cards_locked:
+                raise HomeAssistantError("Tempera: changes from cards are locked")
             if user is not None and not self.coord.may_mode(user.id, user.is_admin, mode_id):
                 raise HomeAssistantError("Tempera: you may not switch that heating mode")
 
@@ -48,6 +50,8 @@ def entity_base():
             user = await self._person()
             if user is None:
                 return
+            if self.coord.cards_locked:
+                raise HomeAssistantError("Tempera: changes from cards are locked")
             for rid in rooms:
                 if action not in self.coord.can(user.id, user.is_admin, rid):
                     raise HomeAssistantError(f"Tempera: you may not change {self.coord.config.rooms[rid][0].name}")

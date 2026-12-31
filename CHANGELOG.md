@@ -3,6 +3,24 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.16.0 - 31 December 2026
+
+Lock the heating for when you do not want it changed, and some things made simpler.
+
+- **Heating off for a while** is now a button that opens a small window, instead of expanding in place.
+- Several Setup labels are now in plain English.
+- With **Radiators show** set to the room's temperature, a radiator no longer jumps to 35° while its valve is held
+  open for the boiler to finish.
+- **Radiator lock** (`switch.tempera_radiator_lock`) turns on every valve's child lock, and undoes any turn of a
+  dial on a valve that has none. Turning it off unlocks the valves it locked. Rooms set to **Lock** stay locked, and
+  so does a child lock you turned on yourself. It works in rooms that are Live.
+- **Card lock** (`switch.tempera_card_lock`) stops changes from the Tempera cards, the Home screen, its thermostats,
+  buttons and mode list. It applies to everyone signed in, administrators too: turn the lock off first. Voice
+  assistants and automations still work, and so do the Setup pages for administrators.
+- **Lock everything** (`switch.tempera_lock_everything`) does both at once.
+- Under Setup you can have the locks turn themselves off after a number of hours.
+- Only administrators can switch the locks from Home Assistant; automations and voice assistants can too.
+
 ## 0.15.0 - 31 December 2026
 
 Safer when something goes wrong, and it looks after the radiator valves.

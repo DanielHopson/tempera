@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant, ServiceCall
 
-PLATFORMS = ["sensor", "binary_sensor", "climate", "button", "select", "datetime"]
+PLATFORMS = ["sensor", "binary_sensor", "climate", "button", "select", "datetime", "switch"]
 
 
 async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bool:

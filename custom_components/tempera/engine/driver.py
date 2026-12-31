@@ -49,6 +49,7 @@ class DriverSettings:
     # "max_when_demand": set max_temp while the valve should be open, min_temp when closed, so the
     # TRV's own sensor can never override the valve %. To be chosen after watching it in Observe.
     setpoint_strategy: str = "room_setpoint"
+    lock_hours: float = 0.0  # the lock switches turn themselves off after this long (0: never)
     exercise_days: int = 7  # an idle valve is opened after this many days (0: never)
     exercise_minutes: float = 5.0
     exercise_hour: int = 11  # from this hour of the day, for up to four hours
@@ -81,12 +82,12 @@ def plan_trv(
     pct = int(round(decision.valve_pct))
     opening, closing = float(pct), float(100 - pct)
 
-    if decision.numbers.get("holding") and trv.opening_number:
-        target = trv.max_temp  # held open while the boiler runs: the TRV's own sensor must not shut it
-    elif settings.setpoint_strategy == "max_when_demand" and trv.opening_number:
-        target = trv.max_temp if pct > 0 else trv.min_temp
+    if settings.setpoint_strategy == "max_when_demand" and trv.opening_number:
+        target = trv.max_temp if pct > 0 else trv.min_temp  # a held valve has pct > 0
     else:
-        target = decision.setpoint
+        # the room's temperature, so the radiator shows it; opening + closing already fix the valve.
+        # TRVs work in half degrees: asking for anything finer would be resent for ever
+        target = min(trv.max_temp, max(trv.min_temp, int(decision.setpoint * 2 + 0.5) / 2))
 
     before = {part: (value, at) for part, value, at in state.sent}
     after: dict[str, tuple[object, datetime]] = {}

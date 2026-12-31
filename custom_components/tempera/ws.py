@@ -14,6 +14,9 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
+LOCKED = "Changes from cards are locked"
+
+
 def async_register(hass: "HomeAssistant") -> None:
     import voluptuous as vol
     from homeassistant.components import websocket_api
@@ -38,7 +41,7 @@ def async_register(hass: "HomeAssistant") -> None:
             return False
         if component in coord.can(u.id, u.is_admin, msg["room_id"]):
             return True
-        connection.send_error(msg["id"], "unauthorized", "You are not allowed to change that in this room")
+        connection.send_error(msg["id"], "unauthorized", LOCKED if coord.cards_locked else "You are not allowed to change that in this room")
         return False
 
     def _need_coord(hass_, connection, msg):
@@ -117,7 +120,7 @@ def async_register(hass: "HomeAssistant") -> None:
         u = connection.user
         try:
             if not coord.may_mode(u.id, u.is_admin, coord.find_mode(mode)):
-                connection.send_error(msg["id"], "unauthorized", "You may not switch that heating mode")
+                connection.send_error(msg["id"], "unauthorized", LOCKED if coord.cards_locked else "You may not switch that heating mode")
                 return
             await action(u.name or "a card")
         except ValueError as err:

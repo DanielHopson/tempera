@@ -1,8 +1,8 @@
 /* - tempera-rooms-card : the whole house built from your floors, groups and rooms. Nothing to set up.
  * Plain ES module, no build step. What may be changed is enforced by the backend; this file only draws.
  */
-import { TemperaHouseCard, STYLE, advanceLabel, cap, clock, deg, define, esc, nextChange } from "./tempera-cards.js?v=0.15.0";
-import { headed, pauseControl, typeColour } from "./tempera-lib.js?v=0.15.0";
+import { TemperaHouseCard, STYLE, advanceLabel, cap, clock, deg, define, esc, nextChange } from "./tempera-cards.js?v=0.16.0";
+import { headed, pauseControl, typeColour } from "./tempera-lib.js?v=0.16.0";
 
 const ICON = {
   comfort: "M7 10V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3M3 12a2 2 0 0 1 4 0v2h10v-2a2 2 0 0 1 4 0v5H3zM5 17v2M19 17v2",
@@ -16,6 +16,7 @@ const ICON = {
 const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[name] || ICON.other}"/></svg>`;
 
 const CSS = `
+  button:disabled { opacity: .45; cursor: default; }
   ha-card { display:block; padding:12px; container-type:inline-size; }
   .top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
   .pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:20px; background:var(--divider-color); font-size:12px; font-weight:600; white-space:nowrap; }
@@ -127,7 +128,7 @@ export class TemperaRoomsCard extends TemperaHouseCard {
     return `<div class="top"><h2 style="margin:0">${esc(this.config.title ?? "Heating")}</h2>
         <button class="tag ${this.labels ? "on" : ""}" data-action="labels" aria-pressed="${this.labels}">Labels</button>
         <span class="pill ${firing ? "on" : ""}">Boiler ${firing ? "on" : "off"}${h.actual_boiler_on == null ? "" : ` · ${Math.floor(total / 60)}h ${total % 60}m today`}</span></div>
-      ${modes}${pauseControl(h)}${h.mode === "active" ? "" : `<div class="muted">Watching only: these buttons do not change the heating yet.</div>`}`;
+      ${h.card_lock ? `<div role="status"><b>Locked: changes from cards are off.</b></div>` : ""}${modes}${pauseControl(h)}${h.mode === "active" ? "" : `<div class="muted">Watching only: these buttons do not change the heating yet.</div>`}`;
   }
 
   _render() {
