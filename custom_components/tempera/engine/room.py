@@ -290,6 +290,7 @@ class RoomInputs:
     return_at: datetime | None = None
     mode_name: str | None = None  # a house mode is deciding this room
     house_mode: bool = False  # a house mode is on (whether or not it changes this room)
+    paused_until: datetime | None = None  # all heating is off for a while
 
 
 @dataclass(frozen=True)
@@ -808,8 +809,9 @@ def decide(
         state = clear_override(state)
     manual = state.override_temp is not None and state.override_until is not None
 
+    paused = inp.paused_until is not None and now < inp.paused_until
     trickle = False
-    if cfg.trickle_enabled and not manual and not state.off and not w.wanted and not w.window_on and w.presence_ok and w.cold_ok:
+    if cfg.trickle_enabled and not paused and not manual and not state.off and not w.wanted and not w.window_on and w.presence_ok and w.cold_ok:
         lead_mins = w.step.rise_mins
         if inp.context is not Context.HOLIDAY and others_wanted and lead_mins <= hub.trickle_lead_minutes:
             if cur is not None and (
@@ -822,6 +824,9 @@ def decide(
     if state.window_effective_open:
         mode, code = RoomMode.FROST, "window_open"
         msg = f"{cfg.name}: window open, frost protection"
+    elif paused:
+        mode, code = RoomMode.FROST, "paused"
+        msg = f"{cfg.name}: heating off until {inp.paused_until:%a %H:%M}, frost protection"
     elif boost_active:
         mode, code = RoomMode.BOOST, "boost"
         msg = f"{cfg.name}: boost until {state.boost_until:%H:%M}"

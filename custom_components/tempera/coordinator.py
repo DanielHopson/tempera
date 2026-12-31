@@ -19,7 +19,7 @@ from .engine.driver import TrvDriverState, TrvLive, apply_calls, plan_trv
 from .engine.events import EventLog
 from .engine.guard import WriteGuard
 from .engine.history import History
-from .engine.house import HouseState, advance, book, cancel_booking, set_mode
+from .engine.house import HouseState, advance, book, cancel_booking, pause, resume, set_mode
 from .engine.layout import arrange, floor_members
 from .engine.predict import day_plan, learn_cooling, plan_at, predict, spans
 from .engine.health import HealthState, RoomReading, TrvReading, check_house
@@ -47,6 +47,7 @@ from .engine.slope import SlopeTracker
 from .engine.sources import Offsets, Reading, Sensor, choose
 from .engine.watchdog import RoomWatch, check_boiler, check_room
 from .ha_services import make_check_workday, make_do_call, make_get_forecast, make_get_history
+from .engine.learning import fit
 from .learn import LearningMixin
 
 if TYPE_CHECKING:
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
     from .storage import TemperaStorage
 
 _LOGGER = logging.getLogger(__name__)
+STARTUP_GRACE_S = 300  # missing temperatures are not reported as a fault this long after a start
 REFRESH_SECONDS = 60
 SAVE_EVERY = timedelta(minutes=2)
 SAVE_HISTORY_EVERY = timedelta(minutes=15)
@@ -116,6 +118,8 @@ class TemperaCoordinator(LearningMixin):
         self._last_save = None
         self._dirty = False
         self._do_switch = make_do_call(hass)
+        self.lows: dict[str, dict[str, Any]] = {}  # how far each room is expected to fall, and when
+        self._started_at = None
         self.guard = WriteGuard(
             make_do_call(hass),
             self.events,
@@ -262,6 +266,7 @@ class TemperaCoordinator(LearningMixin):
 
     async def async_refresh(self) -> None:
         now = self._now()
+        self._started_at = self._started_at or now
         cfg = self.config
         hub = cfg.hub
         outdoor = self._num(hub.outdoor_entity)
@@ -311,6 +316,8 @@ class TemperaCoordinator(LearningMixin):
                 window_open=any(self._is_on(w, False) for w in b.window_entities),
             )
             used, inp = await self._in_mode(mode, rid, rcfg, b.group, floors.get(rid), inp, now)
+            if self.house.paused_until is not None:
+                inp = replace(inp, paused_until=self.house.paused_until)
             self._room_cfg[rid] = used
             rooms[rid] = (used, inp, self.room_states.get(rid, RoomState()))
 
@@ -397,6 +404,7 @@ class TemperaCoordinator(LearningMixin):
         self._suggest(now)
         await self._auto_apply(now)
         self.last_refresh = now
+        await self._update_lows(now)
         self._dirty = True
         await self._save()
         self._notify()
@@ -420,7 +428,7 @@ class TemperaCoordinator(LearningMixin):
         """End times, bookings, linked switches, and the mode that follows from nobody being home."""
         cfg, known = self.config, self._modes_by_id()
         if self.house.mode != SCHEDULE and self.house.mode not in known:  # deleted while it was on
-            self._change_house(HouseState(bookings=self.house.bookings))
+            self._change_house(HouseState(bookings=self.house.bookings, paused_until=self.house.paused_until))
         if any(b.mode not in known for b in self.house.bookings):
             self.house = replace(self.house, bookings=tuple(b for b in self.house.bookings if b.mode in known))
         before = self.house.mode
@@ -540,7 +548,69 @@ class TemperaCoordinator(LearningMixin):
             return self.forecast[-1][1]
         return next((t for ts, t in reversed(self.forecast) if ts <= when), fallback)
 
+    def cooling_for(self, room_id: str) -> float:
+        """The share of the indoor-outdoor gap this room loses an hour: a set figure, else what learning
+        has seen, else an estimate from the recent history."""
+        room = self.learning.get(room_id)
+        learned = fit(room, self._now()).cooling if room else None
+        return self.config.rooms[room_id][0].cooling_rate or learned or learn_cooling(self.history, room_id)
+
+    async def _forecast_room(self, room_id: str, current: float, now, offset: int, end: float | None = None,
+                             ask: bool = True):
+        """(predicted points, held settings) from now, minutes counted from today's midnight."""
+        rcfg = self.room_config(room_id)
+        today = now.date()
+        now_min = now.hour * 60 + now.minute
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        end = 1440 * (offset + 1) if end is None else end
+        decision = self.decisions.get(room_id)
+        plans = {n: await self._plan(room_id, today + timedelta(days=n)) if ask
+                 else self._known_plan(room_id, today + timedelta(days=n)) for n in range(offset + 1)}
+        state = self.room_states.get(room_id, RoomState())
+        held: list[tuple[float, float]] = []  # (until minute, temperature)
+        if state.boost_until and state.boost_until > now:
+            held.append(((state.boost_until - midnight).total_seconds() / 60,
+                         resolve_temp(rcfg, self.config.params, "boost", Context.HOME)))
+        elif state.override_until and state.override_until > now and state.override_temp is not None:
+            held.append(((state.override_until - midnight).total_seconds() / 60, state.override_temp))
+
+        if self.paused(now):  # nothing else counts until the heating is back on
+            held = [((self.house.paused_until - midnight).total_seconds() / 60,
+                     resolve_temp(rcfg, self.config.params, "frost", Context.HOME))]
+
+        def target_at(minute: float) -> float:
+            for until, temp in held:
+                if minute < until:
+                    return temp
+            n = min(offset, int(minute // 1440))
+            return plan_at(plans[n], min(1439.0, minute - 1440 * n))
+
+        points = predict(current, now_min, end, target_at, lambda m: self._outdoor_at(midnight, m),
+                         self.cooling_for(room_id), rcfg.minutes_per_degree, rcfg.tolerance_lower,
+                         bool(decision and decision.demand))
+        return points, held
+
+    async def _update_lows(self, now) -> None:
+        """For each room: the lowest it is expected to get between now and tomorrow noon."""
+        lows = {}
+        for rid, d in list(self.decisions.items()):
+            current = d.numbers.get("current")
+            if current is None:
+                continue
+            points, _held = await self._forecast_room(rid, current, now, 1, end=1440 + 720, ask=False)
+            minute, temp, _h = min(points, key=lambda p: (p[1], p[0]))
+            if temp <= current - 0.5 and minute >= points[0][0] + 60:
+                midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+                lows[rid] = {"temp": round(temp, 1), "at": (midnight + timedelta(minutes=minute)).isoformat()}
+        self.lows = lows
+
     # ------------------------------------------------------------ graphs
+
+    def _known_plan(self, rid: str, day: date) -> list[list]:
+        """The day's plan from the bank holidays already looked up; asks nothing."""
+        one = timedelta(days=1)
+        bh = lambda d: self._bh_cache.get(d, False)
+        return day_plan(self.room_config(rid), self.config.params, day, bh(day), bh(day - one), bh(day + one))
 
     async def _plan(self, rid: str, day: date) -> list[list]:
         rcfg = self.room_config(rid) if day >= self._now().date() else self.config.rooms[rid][0]
@@ -577,25 +647,7 @@ class TemperaCoordinator(LearningMixin):
         current = decision.numbers.get("current") if decision else None
         if offset < 0 or current is None:
             return out
-        plans = {n: await self._plan(room_id, today + timedelta(days=n)) for n in range(offset + 1)}
-        state = self.room_states.get(room_id, RoomState())
-        held: list[tuple[float, float]] = []  # (until minute, temperature)
-        if state.boost_until and state.boost_until > now:
-            held.append(((state.boost_until - midnight).total_seconds() / 60,
-                         resolve_temp(rcfg, self.config.params, "boost", Context.HOME)))
-        elif state.override_until and state.override_until > now and state.override_temp is not None:
-            held.append(((state.override_until - midnight).total_seconds() / 60, state.override_temp))
-
-        def target_at(minute: float) -> float:
-            for until, temp in held:
-                if minute < until:
-                    return temp
-            n = min(offset, int(minute // 1440))
-            return plan_at(plans[n], min(1439.0, minute - 1440 * n))
-
-        points = predict(current, now_min, 1440 * (offset + 1), target_at, lambda m: self._outdoor_at(midnight, m),
-                         learn_cooling(self.history, room_id), rcfg.minutes_per_degree, rcfg.tolerance_lower,
-                         bool(decision and decision.demand))
+        points, held = await self._forecast_room(room_id, current, now, offset)
         base = 1440 * offset
         points = [(m - base, t, h) for m, t, h in points if m >= base]
         out["predicted"] = [[m, t] for m, t, _h in points]
@@ -692,8 +744,10 @@ class TemperaCoordinator(LearningMixin):
     def problems(self) -> list[str]:
         """Everything wrong right now, from the fault checks and the control watchdog."""
         out = self.health.problems()
+        # Just after a restart the sensors have not reported yet; that is not a fault.
+        starting = self._started_at is not None and (self._now() - self._started_at).total_seconds() < STARTUP_GRACE_S
         for rid, d in self.decisions.items():
-            if d.numbers.get("safety"):
+            if d.numbers.get("safety") and not (starting and d.numbers["safety"] == "no usable room temperature"):
                 out.append(f"{self.config.rooms[rid][0].name}: {d.numbers['safety']}")
         return out
 
@@ -850,6 +904,7 @@ class TemperaCoordinator(LearningMixin):
             self.room_states[room_id] = RoomState(**{**st.__dict__, "boost_until": None})
             msg = f"{self.config.rooms[room_id][0].name}: boost cancelled"
         else:
+            self._not_paused(now)
             self.room_states[room_id] = start_boost(st, self.config.params, now)
             msg = f"{self.config.rooms[room_id][0].name}: boost started from the panel"
         self._log(Event(now, EventKind.DECISION, msg, room_id, "boost", {}))
@@ -881,6 +936,7 @@ class TemperaCoordinator(LearningMixin):
             self.room_states[room_id] = replace(clear_override(state), off=False)
             msg = f"{rcfg.name}: {who} returned to the schedule"
         else:
+            self._not_paused(now)
             temp = check_temp(rcfg, temperature)
             if until_next:
                 change = self.next_change(room_id, now)
@@ -906,6 +962,33 @@ class TemperaCoordinator(LearningMixin):
                 self.room_states[rid] = replace(state, off=False)
         back = f" until {until:%a %d %b %H:%M}" if until else ""
         self._log(Event(now, EventKind.DECISION, f"House: {who} set {self.mode_name(mode_id)}{back}", None, "house", {}))
+        await self.async_refresh()
+        await self._save(force=True)
+
+    def paused(self, now) -> bool:
+        return self.house.paused_until is not None and now < self.house.paused_until
+
+    def _not_paused(self, now) -> None:
+        if self.paused(now):
+            raise ValueError(f"heating is off until {self.house.paused_until:%a %H:%M}: resume it first")
+
+    async def async_pause(self, minutes: float, who: str = "a card") -> None:
+        """All heating off (frost protection) for a while. Boosts and temporary settings are dropped."""
+        now = self._now()
+        self.house = pause(self.house, minutes, now)
+        for rid, state in list(self.room_states.items()):
+            self.room_states[rid] = replace(clear_override(state), boost_until=None)
+        self._log(Event(now, EventKind.DECISION,
+                        f"House: {who} turned the heating off until {self.house.paused_until:%a %d %b %H:%M}",
+                        None, "house", {"minutes": round(minutes)}))
+        await self.async_refresh()
+        await self._save(force=True)
+
+    async def async_resume_heating(self, who: str = "a card") -> None:
+        if self.house.paused_until is None:
+            return
+        self.house = resume(self.house)
+        self._log(Event(self._now(), EventKind.DECISION, f"House: {who} turned the heating back on", None, "house", {}))
         await self.async_refresh()
         await self._save(force=True)
 
@@ -954,6 +1037,7 @@ class TemperaCoordinator(LearningMixin):
             self.room_states[room_id] = clear_override(state)
             msg = f"{rcfg.name}: {who} cancelled advance"
         else:
+            self._not_paused(now)
             found = self.advance_setting(room_id, now)
             if found is None:
                 raise ValueError("nothing different is scheduled before the end of tomorrow")
@@ -1072,6 +1156,7 @@ class TemperaCoordinator(LearningMixin):
                     **self._card_room(rid, now, user_id, is_admin),
                     "level": d.numbers.get("level") if d else None,
                     "ready": self.ready_line(rid, now),
+                    "low": self.lows.get(rid),
                     "id": rid,
                     "name": rcfg.name,
                     "room_mode": b.mode,
@@ -1108,6 +1193,8 @@ class TemperaCoordinator(LearningMixin):
                 "house_mode": self.mode_id,
                 "house_mode_name": self.mode_name(self.mode_id),
                 "mode_until": self.house.until.isoformat() if self.house.until else None,
+                "paused_until": self.house.paused_until.isoformat() if self.paused(self._now()) else None,
+                "can_pause": self.may_mode(user_id, is_admin, "off"),
                 "house_modes": [{"id": SCHEDULE, "name": "Schedule", "can": self.may_mode(user_id, is_admin, SCHEDULE)},
                                 *({"id": m["id"], "name": m["name"], "can": self.may_mode(user_id, is_admin, m["id"])}
                                   for m in self.config.house_modes)],

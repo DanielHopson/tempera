@@ -50,6 +50,8 @@ async def async_unload_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> boo
         await coord.async_stop()
     if ok and not hass.data.get(DOMAIN):
         hass.services.async_remove(DOMAIN, "set_house_mode")
+        hass.services.async_remove(DOMAIN, "pause_heating")
+        hass.services.async_remove(DOMAIN, "resume_heating")
         hass.services.async_remove(DOMAIN, "discover")
         hass.services.async_remove(DOMAIN, "import_config")
         hass.services.async_remove(DOMAIN, "get_config")
@@ -130,6 +132,21 @@ def _register_services(hass: "HomeAssistant", entry: "ConfigEntry") -> None:
         except ValueError as err:
             raise HomeAssistantError(f"Tempera: {err}") from err
 
+    async def _pause(call: "ServiceCall") -> None:
+        minutes = call.data.get("minutes", 0) + 60 * call.data.get("hours", 0) + 1440 * call.data.get("days", 0)
+        try:
+            await api.get_coordinator(hass).async_pause(minutes, who="an action")
+        except ValueError as err:
+            raise HomeAssistantError(f"Tempera: {err}") from err
+
+    async def _resume(call: "ServiceCall") -> None:
+        await api.get_coordinator(hass).async_resume_heating(who="an action")
+
+    amount = vol.All(vol.Coerce(float), vol.Range(min=0))
+    async_register_admin_service(
+        hass, DOMAIN, "pause_heating", _pause,
+        schema=vol.Schema({vol.Optional("minutes"): amount, vol.Optional("hours"): amount, vol.Optional("days"): amount}))
+    async_register_admin_service(hass, DOMAIN, "resume_heating", _resume, schema=vol.Schema({}))
     async_register_admin_service(
         hass, DOMAIN, "set_house_mode", _house,
         schema=vol.Schema({vol.Required("mode"): cv.string, vol.Optional("until"): cv.datetime,

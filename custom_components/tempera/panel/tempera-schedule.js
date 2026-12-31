@@ -1,7 +1,7 @@
 /* The Schedule tab: every schedule in one place, and copying between them. */
 import { DAY_MODES, SHORT, WEEK, asWeek, clone, copyDay, copyTimes, daySegments, esc, fitsMode, groupOf, headed, hhmm,
-  inferDayMode, modeContext, modeSetting, typeColour, typeTemp } from "./tempera-lib.js?v=0.13.1";
-import { read, write } from "./tempera-modes.js?v=0.13.1";
+  inferDayMode, modeContext, modeSetting, typeColour, typeTemp, lowText } from "./tempera-lib.js?v=0.14.0";
+import { read, write } from "./tempera-modes.js?v=0.14.0";
 
 const DAY_NAMES = [...SHORT, "Bank hol"];
 const DAY_KEYS = [...WEEK, "bank_holiday"];
@@ -105,6 +105,11 @@ function modeRow(panel, place, title) {
     ${bar(panel, m.values, m.context)}</div>`;
 }
 
+const lowLine = (panel, id) => {
+  const low = panel.live?.rooms.find((r) => r.id === id)?.low;
+  return low ? `<div class="muted" style="margin:-4px 12px 2px">${esc(lowText(low))}</div>` : "";
+};
+
 export function overviewPage(panel) {
   const modes = panel.cfg.house_modes || [];
   if (!modes.some((m) => m.id === panel.schedMode)) panel.schedMode = "";
@@ -120,7 +125,7 @@ export function overviewPage(panel) {
   return `${pick}${note}<div class="wrap" style="gap:4px">${DAY_NAMES.map((n, i) => `<button class="chip ${i === panel.viewDay ? "on" : ""}" style="flex:1;padding:0 2px;border-radius:8px" data-action="viewday" data-idx="${i}">${n}</button>`).join("")}</div>
     ${hours}${draw(panel, "house", mode ? "Whole house" : "House times")}
     ${groups.length ? `<h2 style="margin:6px 0 0;font-size:18px">Groups</h2>${groups.map((g) => draw(panel, `g:${g.id}`, g.name)).join("")}` : ""}
-    ${headed(rooms, panel.cfg.groups, "floor").map((h) => `${h.floor ? `<h2 style="margin:6px 0 0;font-size:18px">${esc(h.floor)}</h2>` : ""}${draw(panel, `r:${h.room.id}`)}`).join("")}`;
+    ${headed(rooms, panel.cfg.groups, "floor").map((h) => `${h.floor ? `<h2 style="margin:6px 0 0;font-size:18px">${esc(h.floor)}</h2>` : ""}${draw(panel, `r:${h.room.id}`)}${mode ? "" : lowLine(panel, h.room.id)}`).join("")}`;
 }
 
 // ------------------------------------------------------------------ copying

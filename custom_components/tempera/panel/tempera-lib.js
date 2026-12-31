@@ -625,6 +625,31 @@ const when = (iso) => new Date(iso).toLocaleString([], { weekday: "short", day: 
 const BOX = 'style="min-height:40px;font:inherit;max-width:100%"';
 const ROW = 'style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"';
 
+const PAUSES = [[30, "30 min"], [60, "1 hour"], [180, "3 hours"], [1440, "1 day"]];
+
+/** Turn all heating off for a while, or back on. */
+export function pauseControl(hub) {
+  if (hub.paused_until === undefined) return "";
+  const off = hub.can_pause ? "" : "disabled";
+  if (hub.paused_until) {
+    return `<div ${ROW} role="status"><b style="flex:1">Heating off until ${esc(when(hub.paused_until))}</b>
+      <button class="btn" data-action="unpause" ${off}>Resume now</button></div>`;
+  }
+  return `<details data-key="pause" style="margin-top:8px"><summary>Heating off for a while</summary>
+    <div ${ROW}>${PAUSES.map(([m, label]) => `<button class="btn secondary" data-action="pause" data-minutes="${m}" ${off}>${label}</button>`).join("")}</div>
+    <div ${ROW}><input type="number" min="1" step="1" value="2" data-house="pause-n" aria-label="How long" ${BOX.slice(0, -1)};width:5em">
+    <select data-house="pause-unit" aria-label="Unit" ${BOX}><option value="1">minutes</option><option value="60" selected>hours</option><option value="1440">days</option></select>
+    <button class="btn secondary" data-action="pause-custom" ${off}>Turn off</button></div></details>`;
+}
+
+/** "Falls to about 16° by 07:00", from the forecast. */
+export function lowText(low, now = new Date()) {
+  if (!low) return "";
+  const d = new Date(low.at);
+  const day = d.toDateString() === new Date(now).toDateString() ? "" : " tomorrow";
+  return `Falls to about ${Math.round(low.temp * 2) / 2}° by ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}${day}`;
+}
+
 /** The whole-house mode buttons, the end time of the mode that is on, and bookings. */
 export function houseControl(hub, { booking = true } = {}) {
   if (!hub.house_mode) return "";
@@ -642,16 +667,22 @@ export function houseControl(hub, { booking = true } = {}) {
     <div ${ROW}><span>From</span><input type="datetime-local" data-house="book-start" aria-label="From" ${BOX}></div>
     <div ${ROW}><span>To</span><input type="datetime-local" data-house="book-end" aria-label="To" ${BOX}>
     <button class="btn secondary" data-action="book">Book</button></div></details>`;
-  return `<div class="house" style="margin:8px 0"><div style="display:flex;gap:6px;flex-wrap:wrap">${modes.map(button).join("")}</div>${end}${booked}${form}</div>`;
+  return `<div class="house" style="margin:8px 0"><div style="display:flex;gap:6px;flex-wrap:wrap">${modes.map(button).join("")}</div>${pauseControl(hub)}${end}${booked}${form}</div>`;
 }
 
-export const HOUSE_ACTIONS = ["house", "house-until", "book", "unbook"];
+export const HOUSE_ACTIONS = ["house", "house-until", "book", "unbook", "pause", "pause-custom", "unpause"];
 
 /** The message a tap on those controls sends, or null. */
 export function houseMessage(button, root) {
   const { action, mode, booking } = button.dataset;
   const value = (name) => root.querySelector(`[data-house="${name}"]`)?.value;
   if (action === "house") return { type: "tempera/house_mode", mode };
+  if (action === "pause") return { type: "tempera/pause", minutes: Number(button.dataset.minutes) };
+  if (action === "pause-custom") {
+    const minutes = Number(value("pause-n")) * Number(value("pause-unit"));
+    return minutes > 0 ? { type: "tempera/pause", minutes } : null;
+  }
+  if (action === "unpause") return { type: "tempera/unpause" };
   if (action === "unbook") return { type: "tempera/cancel_booking", booking };
   if (action === "house-until") return value("until") ? { type: "tempera/house_mode", mode, until: value("until") } : null;
   if (action !== "book") return null;

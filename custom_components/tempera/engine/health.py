@@ -25,6 +25,7 @@ class HealthConfig:
     above_minutes: float = 30.0
     window_minutes: float = 45.0  # for the temperature trend checks
     boiler_share: float = 0.5  # the boiler must have run this much of the window
+    settle_minutes: float = 30.0  # after valves shut, the radiator goes on warming the room this long
     passing_rise: float = 1.0
     min_rise: float = 0.1
     max_gap_minutes: float = 5.0  # a longer gap between looks (restart) starts timing again
@@ -139,7 +140,11 @@ def check_house(cfg: HealthConfig, state: HealthState, now: datetime,
             if not holds:
                 continue
             key = f"{rid}|{kind}|"
-            c = new[key] = running(key, room.temp)
+            c = new[key] = running(key, None if kind == "passing" else room.temp)
+            if c.ref_temp is None:  # waiting for the heat left in the radiator to be used up
+                if mins(c.since) >= cfg.settle_minutes:
+                    c.since, c.ref_temp, c.boiler_minutes = now, room.temp, 0.0
+                continue
             elapsed = mins(c.since)
             if elapsed < cfg.window_minutes:
                 continue

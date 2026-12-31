@@ -80,3 +80,7 @@ Day by day, in the shape of a room's own times: `{"week": {"ranges": {"sat": [["
 `tempera.set_house_mode` (admin): `mode` is "schedule" or a mode's id or name, with optional `until` (date and time)
 or `days`. Websocket: `tempera/house_mode` (mode, until), `tempera/book_mode` (mode, start, end),
 `tempera/cancel_booking` (booking). Bookings may not overlap.
+
+`tempera.pause_heating` (admin): any of `minutes`, `hours`, `days`, added together (5 minutes to 60 days). All rooms
+go to frost protection, then carry on. `tempera.resume_heating` ends it. Websocket: `tempera/pause` (minutes),
+`tempera/unpause`; allowed to whoever may switch the Off mode. The hub state has `paused_until`.

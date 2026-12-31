@@ -70,7 +70,11 @@ def async_register(hass: "HomeAssistant") -> None:
     async def ws_boost(hass_, connection, msg):
         coord = _need_coord(hass_, connection, msg)
         if coord and _may(coord, connection, msg, "boost"):
-            await coord.async_boost(msg["room_id"], msg["cancel"])
+            try:
+                await coord.async_boost(msg["room_id"], msg["cancel"])
+            except ValueError as err:
+                connection.send_error(msg["id"], "invalid", str(err))
+                return
             connection.send_result(msg["id"], _view(coord, connection))
 
     @websocket_api.websocket_command({
@@ -141,6 +145,20 @@ def async_register(hass: "HomeAssistant") -> None:
         if coord:
             await _house_action(connection, msg, coord, msg["mode"], lambda who: coord.async_book_mode(
                 msg["mode"], _when(msg["start"]), _when(msg["end"]), who))
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/pause", vol.Required("minutes"): vol.Coerce(float)})
+    @websocket_api.async_response
+    async def ws_pause(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if coord:
+            await _house_action(connection, msg, coord, "off", lambda who: coord.async_pause(msg["minutes"], who))
+
+    @websocket_api.websocket_command({vol.Required("type"): "tempera/unpause"})
+    @websocket_api.async_response
+    async def ws_unpause(hass_, connection, msg):
+        coord = _need_coord(hass_, connection, msg)
+        if coord:
+            await _house_action(connection, msg, coord, "off", lambda who: coord.async_resume_heating(who))
 
     @websocket_api.websocket_command({vol.Required("type"): "tempera/cancel_booking", vol.Required("booking"): str})
     @websocket_api.async_response
@@ -367,6 +385,6 @@ def async_register(hass: "HomeAssistant") -> None:
             await coord.storage.async_save_config()
             connection.send_result(msg["id"], {"saved": True})
 
-    for cmd in (ws_state, ws_house_mode, ws_book_mode, ws_cancel_booking, ws_boost, ws_room_off, ws_advance, ws_get_config, ws_learning, ws_learning_action, ws_save_config, ws_discover, ws_events, ws_rollups, ws_users, ws_set_admin_users,
+    for cmd in (ws_state, ws_house_mode, ws_book_mode, ws_cancel_booking, ws_pause, ws_unpause, ws_boost, ws_room_off, ws_advance, ws_get_config, ws_learning, ws_learning_action, ws_save_config, ws_discover, ws_events, ws_rollups, ws_users, ws_set_admin_users,
                 ws_set_temperature, ws_edit_room, ws_get_permissions, ws_set_permissions, ws_day, ws_skip):
         websocket_api.async_register_command(hass, cmd)

@@ -3,6 +3,24 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.14.0 - 31 December 2026
+
+Turn the heating off for a while, and see how far rooms will cool.
+
+- **Heating off for a while** on the Rooms tab, the house cards and the Modes tab: 30 minutes, 1 hour, 3 hours,
+  1 day, or your own number of minutes, hours or days.
+- Every room drops to frost protection and stays there until the time is up, then carries on as before. It does not
+  start warming early. **Resume now** ends it sooner.
+- Turning the heating off drops any boosts and temporary temperatures. While it is off, new ones are refused.
+- The house mode underneath is left as it was.
+- New actions `tempera.pause_heating` and `tempera.resume_heating` for automations.
+- A warm time missed while the heating was off is not counted against a room in Insights.
+- Rooms, a room's page and the Schedule tab show how far each room is likely to fall, such as "Falls to about 16°
+  by 07:00". The forecast and the graphs now use the cooling Tempera has learned for the room.
+- A room's Learning tab shows how fast it cools.
+- Fewer false warnings: heat left in a radiator after its valve shuts is no longer reported as a passing valve, and
+  missing temperatures just after a restart are not reported as a fault.
+
 ## 0.13.1 - 29 December 2026
 
 - Every tab is now the same width, so the screen no longer resizes as you move around. On wide screens the

@@ -1,7 +1,7 @@
 /* Schedule, Modes, Insights, Setup and the admin tabs of a room.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.13.1";
+import { Base } from "./tempera-base.js?v=0.14.0";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, asWeek, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
@@ -9,9 +9,9 @@ import {
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
   ROOM_TABS, groupEvents, helpPanel, houseMessage, HOUSE_ACTIONS, keepState, menuRow, subTabs, tip,
-} from "./tempera-lib.js?v=0.13.1";
-import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.13.1";
-import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.13.1";
+} from "./tempera-lib.js?v=0.14.0";
+import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.14.0";
+import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.14.0";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
@@ -59,7 +59,7 @@ const ADVANCED = [
   ]],
 ];
 const INSIGHTS = [["oil", "Boiler & oil"], ["learning", "Learning"], ["log", "Log"]];
-// addresses used before 0.13.1
+// addresses used before 0.14.0
 const MOVED = { groups: "setup/rooms", settings: "setup", access: "setup/access", learning: "insights/learning", log: "insights/log", stats: "insights/oil" };
 
 export class TemperaAdminPanel extends Base {
@@ -191,7 +191,7 @@ export class TemperaAdminPanel extends Base {
     if (tab === "oil") await Promise.all([this._loadStats(), this._loadLearning()]);
     if (tab === "learning") await this._loadLearning();
     if (page === "setup" || page === "modes" || tab === "settings") await this._loadUsers();
-    if (page === "modes") await this._loadLive();
+    if (page === "modes" || page === "schedule") await this._loadLive();
     this._render();
   }
 
@@ -998,6 +998,7 @@ export class TemperaAdminPanel extends Base {
     return `<div class="card">
         <span>${esc(this._learnState(r))}</span>
         ${r.rates.length ? `<span class="muted">Minutes per degree when outside is ${r.rates.map(([o, m]) => `${o}°: ${m}`).join(", ")}</span>` : ""}
+        ${r.loses ? `<span class="muted">Cools about ${r.loses.per_hour}° an hour from 19° when it is ${r.loses.outside}° outside</span>` : ""}
         ${changes || `<span class="muted">${r.warm_ups < r.needed ? "Still gathering." : "Settings match what was learned."}</span>`}
         <div class="wrap">${changes ? button("apply", "Apply", "btn small") : ""}${r.can_undo ? button("undo", "Undo") : ""}</div></div>
       <div class="card"><h2>Learning is ${how === "auto" ? "Auto" : how === "off" ? "Off" : "Suggest"} ${tip("learnmode", "Suggest: you press Apply. Auto: small steps are applied for you. Off: nothing is learned.")}</h2>

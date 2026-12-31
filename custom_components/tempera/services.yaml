@@ -98,3 +98,36 @@ set_house_mode:
           max: 60
           step: 0.5
           mode: box
+
+pause_heating:
+  name: Turn heating off for a while
+  description: All rooms drop to frost protection, then carry on as before.
+  fields:
+    minutes:
+      name: Minutes
+      selector:
+        number:
+          min: 0
+          max: 1440
+          step: 1
+          mode: box
+    hours:
+      name: Hours
+      selector:
+        number:
+          min: 0
+          max: 1440
+          step: 1
+          mode: box
+    days:
+      name: Days
+      selector:
+        number:
+          min: 0
+          max: 60
+          step: 1
+          mode: box
+
+resume_heating:
+  name: Turn heating back on
+  description: End a "heating off for a while" now.

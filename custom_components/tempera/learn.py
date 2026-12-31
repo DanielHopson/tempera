@@ -67,7 +67,9 @@ class LearningMixin:
             temp = reading.value if reading and reading.source in ("thermometer", "valves") else None
             room.observe(now, temp, self._room_heating(b, self.actual_boiler_on), outdoor, inp.window_open)
             d = self.decisions.get(rid)
-            if d and d.reason != "unoccupied" and d.numbers.get("scheduled") is not None:
+            if d and d.reason == "paused":
+                room.target = None  # a warm time missed while off is not the room being slow
+            elif d and d.reason != "unoccupied" and d.numbers.get("scheduled") is not None:
                 room.note_target(now, d.numbers["scheduled"], temp)
 
     def _free_gain(self, rid: str, rcfg, now) -> float:
@@ -82,6 +84,13 @@ class LearningMixin:
         later = [t for when, t in self.forecast if when >= now + timedelta(hours=1)]
         today = [t for when, t in self.forecast if when.date() == now.date()]
         return (later[0] if later else None), (max(today) if today else None)
+
+    def _loses(self, cooling: float | None) -> dict | None:
+        """Degrees an hour a room at 19 degrees loses at the temperature outside now."""
+        outdoor = getattr(self, "outdoor", None)
+        if not cooling or outdoor is None or outdoor >= 18:
+            return None
+        return {"per_hour": round(cooling * (19 - outdoor), 2), "outside": outdoor}
 
     # ------------------------------------------------------------ applying
 
@@ -303,6 +312,7 @@ class LearningMixin:
                 "rates": [] if f.minutes_per_degree is None else
                          [[o, round(f.mpd_at(o))] for o in (0, 5, 10, 15)],
                 "delay": f.delay, "overshoot": f.overshoot, "cooling": f.cooling,
+                "loses": self._loses(f.cooling),
                 "on_time": [ok, asked], "can_undo": bool(room.applied),
             })
             notes += insights.suggestions(cfg.name, room, changes.get(rid, []), now)

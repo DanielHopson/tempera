@@ -3,12 +3,12 @@
  * - <tempera-admin-panel> : schedule, modes, insights and setup for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.13.1";
-import "./tempera-cards-home.js?v=0.13.1";
-import { Base } from "./tempera-base.js?v=0.13.1";
-import { activeType, advanceLabel, headed, HOUSE_ACTIONS, helpPanel, houseControl, houseMessage, keepState, ROOM_TABS, subTabs,
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.14.0";
+import "./tempera-cards-home.js?v=0.14.0";
+import { Base } from "./tempera-base.js?v=0.14.0";
+import { activeType, advanceLabel, headed, HOUSE_ACTIONS, helpPanel, houseControl, houseMessage, keepState, lowText, ROOM_TABS, subTabs,
   STYLE, addDays, cap, dayGraph, duration, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.13.1";
+} from "./tempera-lib.js?v=0.14.0";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
@@ -33,9 +33,9 @@ function roomStatus(r, now) {
   const heating = r.demand ? "Heating · " : "";
   if (r.boost_until) return `${heating}Boost until ${untilText(r.boost_until, now)}`;
   if (r.override_until) return `${heating}${r.advanced ? "Advanced" : "Your setting"} until ${untilText(r.override_until, now)}`;
-  const names = { house_mode: "House mode", off: "Off", return: "Warming for your return", window_open: "Window open", unoccupied: "Nobody home", holiday: "Holiday", trickle: "Keeping warm", cutout: "Warm enough outside", preheat: "Warming up", coast: "Easing off" };
+  const names = { house_mode: "House mode", off: "Off", paused: "Heating off", return: "Warming for your return", window_open: "Window open", unoccupied: "Nobody home", holiday: "Holiday", trickle: "Keeping warm", cutout: "Warm enough outside", preheat: "Warming up", coast: "Easing off" };
   const label = (r.reason === "house_mode" && r.house_mode_name) || names[r.reason] || cap(r.type || "Set temperature");
-  return `${heating}${label}${r.next_change && !["holiday", "off", "return", "house_mode"].includes(r.reason) ? ` until ${untilText(r.next_change, now)}` : ""}`;
+  return `${heating}${label}${r.next_change && !["holiday", "off", "paused", "return", "house_mode"].includes(r.reason) ? ` until ${untilText(r.next_change, now)}` : ""}`;
 }
 
 export function warnings(r) {
@@ -340,7 +340,7 @@ class TemperaHomePanel extends Base {
     return `<div class="card">
       <div class="between">
         <div style="min-width:0;flex:1"><button class="name" data-action="open" data-room="${esc(r.id)}">${esc(r.name)} ›</button>
-          <div class="muted ${r.demand ? "hot" : ""}">${esc(roomStatus(r, this._now))}${this._state.hub.mode === "active" && !live ? " · watching only" : ""}</div>${r.ready ? `<div class="muted">${esc(r.ready)}</div>` : ""}</div>
+          <div class="muted ${r.demand ? "hot" : ""}">${esc(roomStatus(r, this._now))}${this._state.hub.mode === "active" && !live ? " · watching only" : ""}</div>${r.ready ? `<div class="muted">${esc(r.ready)}</div>` : ""}${r.low ? `<div class="muted">${esc(lowText(r.low, this._now))}</div>` : ""}</div>
         <span class="big">${fmtTemp(r.current)}</span>${r.source ? `<span class="muted">${esc(r.source)}</span>` : ""}
         <div class="wrap" style="flex-wrap:nowrap;gap:4px">${this._nudgers(r)}</div>
       </div>
@@ -386,6 +386,7 @@ class TemperaHomePanel extends Base {
         <span class="muted">Room now <b>${fmtTemp(r.current)}</b></span>
         <div class="wrap" style="gap:18px;flex-wrap:nowrap">${this._nudgers(r, "xl")}</div>
         <span style="font-size:14px;text-align:center">${esc(roomStatus(r, now))}</span>
+        ${r.low ? `<span class="muted">${esc(lowText(r.low, now))}</span>` : ""}
         ${can.includes("temporary") ? `<div class="wrap" style="justify-content:center">
           ${(r.types || []).map((t) => `<button class="chip ${activeType(r) === t.name ? "on" : ""}" data-action="type" data-room="${esc(r.id)}" data-mode="${esc(t.name)}" aria-pressed="${activeType(r) === t.name}">${esc(cap(t.name))} ${fmtSet(t.temp)}</button>`).join("")}</div>
           ${advanceLabel(r) ? `<button class="btn secondary" data-action="advance" data-room="${esc(r.id)}">${esc(advanceLabel(r))}</button>` : ""}
