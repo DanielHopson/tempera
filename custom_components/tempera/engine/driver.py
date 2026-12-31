@@ -5,7 +5,7 @@ Valve control uses the TRV's opening/closing degree numbers: opening = valve %, 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Iterable
 
@@ -30,16 +30,20 @@ class TrvLive:
     target: float | None = None
     opening: float | None = None
     closing: float | None = None
+    opening_available: bool = True
+    closing_available: bool = True
 
 
 @dataclass(frozen=True)
 class TrvDriverState:
-    last_sent_at: datetime | None = None
+    """What has been asked for and not yet seen: {part: (value, when it was sent)}."""
+
+    sent: tuple[tuple[str, object, datetime], ...] = ()
 
 
 @dataclass(frozen=True)
 class DriverSettings:
-    resend_seconds: float = 300.0  # periodic resend so a TRV that missed a command recovers
+    resend_seconds: float = 300.0  # wait this long before repeating a command the TRV has not acted on
     setpoint_tolerance: float = 0.1
     # "room_setpoint": set the TRV to the decision setpoint (what the existing setup does).
     # "max_when_demand": set max_temp while the valve should be open, min_temp when closed, so the
@@ -63,12 +67,16 @@ def plan_trv(
     now: datetime,
     settings: DriverSettings = DriverSettings(),
 ) -> tuple[list[ServiceCall], TrvDriverState]:
+    """Calls needed to bring the TRV to what the decision wants.
+
+    Nothing is sent while the TRV reports what was asked for. A changed wish, or a TRV that someone or
+    something has set differently, is sent straight away. A command the TRV has not acted on is repeated
+    after `resend_seconds`. An unavailable entity is left alone until it is back."""
+    if live.hvac_mode in (None, "unavailable"):
+        return [], TrvDriverState()
+
     pct = int(round(decision.valve_pct))
     opening, closing = float(pct), float(100 - pct)
-    resend_due = (
-        state.last_sent_at is None
-        or (now - state.last_sent_at).total_seconds() >= settings.resend_seconds
-    )
 
     if decision.numbers.get("holding") and trv.opening_number:
         target = trv.max_temp  # held open while the boiler runs: the TRV's own sensor must not shut it
@@ -77,13 +85,26 @@ def plan_trv(
     else:
         target = decision.setpoint
 
+    before = {part: (value, at) for part, value, at in state.sent}
+    after: dict[str, tuple[object, datetime]] = {}
+
+    def due(part: str, matches: bool, value: object) -> bool:
+        if matches:
+            return False
+        last = before.get(part)
+        if last and last[0] == value and (now - last[1]).total_seconds() < settings.resend_seconds:
+            after[part] = last  # still waiting for the TRV to show it
+            return False
+        after[part] = (value, now)
+        return True
+
     mode_calls: list[ServiceCall] = []
-    if live.hvac_mode != "heat":
+    if due("mode", live.hvac_mode == "heat", "heat"):
         mode_calls.append(
             ServiceCall("climate", "set_hvac_mode", {"entity_id": trv.climate_id, "hvac_mode": "heat"}, "ensure heat mode")
         )
     temp_calls: list[ServiceCall] = []
-    if resend_due or live.target is None or abs(live.target - target) >= settings.setpoint_tolerance:
+    if due("temp", live.target is not None and abs(live.target - target) < settings.setpoint_tolerance, target):
         temp_calls.append(
             ServiceCall(
                 "climate", "set_temperature", {"entity_id": trv.climate_id, "temperature": target},
@@ -93,21 +114,18 @@ def plan_trv(
 
     valve_calls: list[ServiceCall] = []
     if trv.opening_number and trv.closing_number:
-        if resend_due or live.opening is None or abs(live.opening - opening) >= 1:
-            valve_calls.append(
-                ServiceCall("number", "set_value", {"entity_id": trv.opening_number, "value": opening}, "valve opening")
-            )
-        if resend_due or live.closing is None or abs(live.closing - closing) >= 1:
-            valve_calls.append(
-                ServiceCall("number", "set_value", {"entity_id": trv.closing_number, "value": closing}, "valve closing")
-            )
+        for part, number, value, seen, there, why in (
+            ("opening", trv.opening_number, opening, live.opening, live.opening_available, "valve opening"),
+            ("closing", trv.closing_number, closing, live.closing, live.closing_available, "valve closing"),
+        ):
+            if there and due(part, seen is not None and abs(seen - value) < 1, value):
+                valve_calls.append(ServiceCall("number", "set_value", {"entity_id": number, "value": value}, why))
 
     # Closing: shut the valve first, then change the setpoint. Opening: setpoint first, then the valve.
     closing_now = live.opening is not None and opening < live.opening
     calls = (valve_calls + mode_calls + temp_calls) if closing_now else (mode_calls + temp_calls + valve_calls)
 
-    new_state = replace(state, last_sent_at=now) if (calls and resend_due) else state
-    return calls, new_state
+    return calls, TrvDriverState(tuple((part, value, at) for part, (value, at) in after.items()))
 
 
 async def apply_calls(guard: WriteGuard, calls: Iterable[ServiceCall], room: str | None) -> int:

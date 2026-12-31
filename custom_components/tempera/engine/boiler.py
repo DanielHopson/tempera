@@ -9,6 +9,7 @@ from .models import Event, EventKind
 
 
 EXTERNAL_START = "(started outside Tempera)"
+COMMAND_SETTLE_S = 30.0  # how long the switch has to show what it was last told
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,8 @@ def tick(
     want = len(counted) >= cfg.activation_threshold
 
     # Reconcile with the real switch (restart, or someone flipped it by hand).
-    if actual_on is not None and actual_on != state.on:
+    settling = state.last_command_at is not None and (now - state.last_command_at).total_seconds() < COMMAND_SETTLE_S
+    if actual_on is not None and actual_on != state.on and not settling:  # our own command may still be on its way
         events.append(
             Event(now, EventKind.SAFETY, f"Boiler switch was {'on' if actual_on else 'off'} outside Tempera; resynced",
                   None, "resync", {"state_on": state.on, "actual_on": actual_on})

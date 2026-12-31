@@ -5,6 +5,7 @@ even then only through WriteGuard.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -58,6 +59,8 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 STARTUP_GRACE_S = 300  # missing temperatures are not reported as a fault this long after a start
 REFRESH_SECONDS = 60
+OUTDOOR_WAIT_S = 300  # after a start, how long to wait for an outdoor temperature before assuming one
+ASSUMED_OUTDOOR = 8.0
 SAVE_EVERY = timedelta(minutes=2)
 SAVE_HISTORY_EVERY = timedelta(minutes=15)
 FORECAST_EVERY = timedelta(hours=1)
@@ -120,6 +123,8 @@ class TemperaCoordinator(LearningMixin):
         self._do_switch = make_do_call(hass)
         self.lows: dict[str, dict[str, Any]] = {}  # how far each room is expected to fall, and when
         self._started_at = None
+        self._lock = asyncio.Lock()
+        self._asked = self._done = 0
         self.guard = WriteGuard(
             make_do_call(hass),
             self.events,
@@ -181,6 +186,29 @@ class TemperaCoordinator(LearningMixin):
 
     def _state(self, entity_id: str | None):
         return self.hass.states.get(entity_id) if entity_id else None
+
+    def _there(self, entity_id: str | None) -> bool:
+        """False for an entity that is missing or unavailable, so it is not written to."""
+        st = self._state(entity_id)
+        return st is not None and st.state != "unavailable"
+
+    def _outdoor(self, now) -> float | None:
+        """The outdoor sensor, else the weather entity, else the last reading. Only just after a start,
+        with none of those, is there nothing to go on."""
+        hub = self.config.hub
+        value = self._num(hub.outdoor_entity)
+        if value is not None:
+            return value
+        st = self._state(hub.weather_entity)
+        fallback = st.attributes.get("temperature") if st and st.state not in UNAVAILABLE else None
+        if not isinstance(fallback, (int, float)):
+            fallback = self.outdoor
+        if fallback is None and now - self._started_at >= timedelta(seconds=OUTDOOR_WAIT_S):
+            fallback = ASSUMED_OUTDOOR
+        if fallback is not None:
+            self._log_once("outdoor", Event(now, EventKind.ERROR, f"No outdoor temperature from {hub.outdoor_entity}: using the forecast, or the last reading",
+                                            None, "no_outdoor", {}))
+        return fallback
 
     def _num(self, entity_id: str | None) -> float | None:
         st = self._state(entity_id)
@@ -265,11 +293,23 @@ class TemperaCoordinator(LearningMixin):
     # ------------------------------------------------------------ the refresh
 
     async def async_refresh(self) -> None:
+        """One refresh at a time. Requests that arrive while one runs share the next, so a burst of state
+        changes cannot make overlapping writes."""
+        self._asked += 1
+        mine = self._asked
+        async with self._lock:
+            if self._done >= mine:
+                return
+            covering = self._asked
+            await self._refresh()
+            self._done = covering
+
+    async def _refresh(self) -> None:
         now = self._now()
         self._started_at = self._started_at or now
         cfg = self.config
         hub = cfg.hub
-        outdoor = self._num(hub.outdoor_entity)
+        outdoor = self._outdoor(now)
         if outdoor is None:
             self._log_once("outdoor", Event(now, EventKind.ERROR, "No outdoor temperature: decisions paused", None, "no_outdoor", {}))
             self._notify()
@@ -813,6 +853,8 @@ class TemperaCoordinator(LearningMixin):
                     target=(st.attributes.get("temperature") if st else None),
                     opening=self._num(trv.opening_number),
                     closing=self._num(trv.closing_number),
+                    opening_available=self._there(trv.opening_number),
+                    closing_available=self._there(trv.closing_number),
                 )
                 key = (rid, trv.climate_id)
                 calls, new_state = plan_trv(d, trv, live, self._trv_state.get(key, TrvDriverState()), now, self.config.driver)

@@ -9,8 +9,8 @@
 import {
   TemperaHouseCard, STYLE, HOUSE_STYLE, activeType, advanceLabel, cap, clock, deg, define, esc, headings, hhmm,
   nextChange,
-} from "./tempera-cards.js?v=0.14.0";
-import { GROUP_BY, addRange, dayGraph, moveRange, niceDay, toList, toRows, typeColour } from "./tempera-lib.js?v=0.14.0";
+} from "./tempera-cards.js?v=0.14.1";
+import { GROUP_BY, addRange, dayGraph, moveRange, niceDay, toList, toRows, typeColour } from "./tempera-lib.js?v=0.14.1";
 
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAME = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday", bank_holiday: "Bank holiday" };

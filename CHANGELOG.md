@@ -3,6 +3,17 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.14.1 - 31 December 2026
+
+Fewer commands to the radiator valves, and fewer false messages.
+
+- A valve is only sent a command when the setting changes, when it reports something different, or when it has not
+  acted on the last one after 5 minutes. Before, every valve was re-sent its settings every 5 minutes, which uses
+  its batteries.
+- Valves that are unavailable, for example just after a restart, are left alone until they are back.
+- Tempera no longer reports "switched outside Tempera" while the boiler switch is still catching up.
+- If the outdoor sensor stops, the weather entity or the last reading is used, so the heating carries on.
+
 ## 0.14.0 - 31 December 2026
 
 Turn the heating off for a while, and see how far rooms will cool.
