@@ -19,13 +19,16 @@ PLATFORMS = ["sensor", "binary_sensor", "climate", "button", "select", "datetime
 async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> bool:
     """Load storage and start the coordinator. New installs are in Observe mode and write nothing."""
     from .coordinator import TemperaCoordinator
-    from .registry import floor_layout, register_hub, remove_stale
+    from .registry import floor_layout, register_hub, remove_stale, trv_extras
+    from .repairs_sync import sync_problems
     from .storage import TemperaStorage
 
     storage = TemperaStorage(hass)
     await storage.async_load()
     coord = TemperaCoordinator(hass, storage)
     coord.floor_source = lambda: floor_layout(hass)
+    coord.trv_extras = lambda climate_id: trv_extras(hass, climate_id)
+    coord.report_problems = lambda problems: sync_problems(hass, problems)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coord
     remove_stale(hass, entry.entry_id, coord)
     coord.hub_device_id = register_hub(hass, entry.entry_id)
@@ -56,6 +59,9 @@ async def async_unload_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> boo
         hass.services.async_remove(DOMAIN, "import_config")
         hass.services.async_remove(DOMAIN, "get_config")
         hass.services.async_remove(DOMAIN, "update_config")
+        from .repairs_sync import sync_problems
+
+        sync_problems(hass, [])
         from . import panel
 
         panel.async_unregister(hass)

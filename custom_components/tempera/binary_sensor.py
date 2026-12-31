@@ -28,6 +28,10 @@ async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry", async_a
             self.entity_id = f"binary_sensor.{slugify(self._attr_name)}"
             self._attr_device_info = device or device_info(hass)
 
+        @property
+        def available(self) -> bool:
+            return coord.healthy
+
         async def async_added_to_hass(self) -> None:
             self.async_on_remove(coord.async_add_listener(self.async_write_ha_state))
 
@@ -68,6 +72,22 @@ async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry", async_a
         def extra_state_attributes(self):
             return {"problems": coord.problems()}
 
+    class LowBattery(Base):
+        """On while a radiator valve battery is low. Kept apart from "problem" so it cannot hide a fault."""
+
+        _attr_device_class = "battery"
+
+        def __init__(self) -> None:
+            super().__init__("low_battery", "low battery")
+
+        @property
+        def is_on(self):
+            return bool(coord.low_batteries())
+
+        @property
+        def extra_state_attributes(self):
+            return {"low": coord.low_batteries()}
+
     class RoomCalling(Base):
         """On while the room wants heat (in Observe: would want it)."""
 
@@ -105,7 +125,7 @@ async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry", async_a
             return {"rooms": list(names.values()),
                     "calling": [n for r, n in names.items() if r in coord.decisions and coord.decisions[r].demand]}
 
-    entities = [BoilerWouldFire(), Observing(), Problem()]
+    entities = [BoilerWouldFire(), Observing(), Problem(), LowBattery()]
     entities += [RoomCalling(rid, cfg.name) for rid, (cfg, _b) in coord.config.rooms.items()]
     entities += [ZoneCalling(kind, zone_id, name) for kind, zone_id, name, _rooms in coord.zones()]
     async_add_entities(entities)

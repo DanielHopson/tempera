@@ -9,5 +9,11 @@
     "abort": {
       "already_configured": "Tempera is already set up."
     }
+  },
+  "issues": {
+    "problems": {
+      "title": "Tempera has found a problem with the heating",
+      "description": "{list}\n\nThis warning goes away by itself once nothing is wrong."
+    }
   }
 }

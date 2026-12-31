@@ -65,6 +65,23 @@ def find_valve_numbers(hass: "HomeAssistant", climate_id: str) -> tuple[str | No
     return opening, closing, disabled
 
 
+def trv_extras(hass: "HomeAssistant", climate_id: str) -> tuple[str | None, str | None]:
+    """(child lock switch, battery sensor) on the same device as a radiator valve."""
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    entry = registry.async_get(climate_id)
+    if entry is None or entry.device_id is None:
+        return None, None
+    lock = battery = None
+    for other in er.async_entries_for_device(registry, entry.device_id):
+        if other.domain == "switch" and "child_lock" in f"{other.entity_id} {other.translation_key} {other.unique_id}":
+            lock = other.entity_id
+        elif other.domain == "sensor" and (other.device_class or other.original_device_class) == "battery":
+            battery = other.entity_id
+    return lock, battery
+
+
 def floor_layout(hass: "HomeAssistant") -> tuple[list[dict[str, str]], dict[str, str]]:
     """Home Assistant's floors in order, and which floor each area is on."""
     from homeassistant.helpers import area_registry as ar

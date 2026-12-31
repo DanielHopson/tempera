@@ -24,6 +24,10 @@ Same shape as `config`, but `rooms` is an object keyed by room id. Objects merge
 | Heating style | `{"params": {"heating_style": "save"}}` (comfort, balanced, save) |
 | Room learning | `{"rooms": {"lounge": {"learning": "auto"}}}` (off, suggest, auto) |
 | Fault warning limits | `{"health": {"offline_minutes": 60}, "watchdog": {"stall_minutes": 60}}` |
+| Ignore or lock a radiator's own dial | `{"rooms": {"lounge": {"dial": "lock"}}}` (follow, ignore, lock) |
+| Valve exercise | `{"driver": {"exercise_days": 0}}` (0: off; also `exercise_minutes`, `exercise_hour`) |
+| Low battery warning | `{"health": {"battery_low_pct": 15}}` |
+| Warm weather cut-off averaging | `{"params": {"cutout_smoothing_hours": 0}}` |
 | Turn off boiler cycling suggestions | `{"antibounce": {"mode": "off"}}` |
 | Remove a room | `{"remove_rooms": ["office"]}` |
 | Return-from-holiday warm-up | `{"params": {"holiday_return_margin": 1.5, "holiday_return_max_hours": 12, "holiday_return_grace_minutes": 120}}` |

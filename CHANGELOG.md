@@ -3,6 +3,35 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.15.0 - 31 December 2026
+
+Safer when something goes wrong, and it looks after the radiator valves.
+
+**If something goes wrong**
+
+- If Tempera cannot update for 3 minutes, or stops updating altogether for 10, it turns the boiler off and its
+  entities show unavailable until it works again. An automation can watch for that.
+- A boiler switch that is unavailable, or does not switch when asked, is reported as a problem.
+- A room with no temperature reading waits 5 minutes after a restart, then heats for only 15 minutes in each hour.
+- Settings that are not numbers, or are far out of range, are refused when you save. A saved one like that is
+  corrected at start-up and noted in the log.
+- Problems also show under Settings, Repairs. You can download diagnostics from the Tempera integration page.
+- A radiator valve battery at 20% or less turns on the new `binary_sensor.tempera_low_battery`, and shows on the
+  room and under Repairs.
+
+**Radiator valves**
+
+- Turning a valve's own dial now holds that room at your temperature until the next scheduled change. Set
+  **Turning the radiator's own dial** for a room to ignore it, or to lock the dial with the child lock. Note that
+  anything else that sets a valve's temperature, such as your own automation, is treated the same way.
+- A valve that has not opened for a week is opened for 5 minutes around 11:00 while the boiler is off, so that it
+  does not stick.
+
+**Warm weather**
+
+- Whether it is too warm outside to heat is now judged on the temperature averaged over about 6 hours, so a brief
+  sunny spell does not stop the heating.
+
 ## 0.14.1 - 31 December 2026
 
 Fewer commands to the radiator valves, and fewer false messages.

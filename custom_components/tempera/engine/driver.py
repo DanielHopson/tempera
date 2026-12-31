@@ -49,6 +49,9 @@ class DriverSettings:
     # "max_when_demand": set max_temp while the valve should be open, min_temp when closed, so the
     # TRV's own sensor can never override the valve %. To be chosen after watching it in Observe.
     setpoint_strategy: str = "room_setpoint"
+    exercise_days: int = 7  # an idle valve is opened after this many days (0: never)
+    exercise_minutes: float = 5.0
+    exercise_hour: int = 11  # from this hour of the day, for up to four hours
 
 
 @dataclass(frozen=True)

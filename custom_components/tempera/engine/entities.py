@@ -6,7 +6,7 @@ from __future__ import annotations
 
 HUB_SENSORS = ("last_decision", "boiler_starts_today", "boiler_run_today", "actual_boiler_starts_today",
                "actual_boiler_run_today", "oil_today")
-HUB_BINARY = ("boiler_would_fire", "observe_mode", "problem")
+HUB_BINARY = ("boiler_would_fire", "observe_mode", "problem", "low_battery")
 ROOM_KEYS = ("mode", "setpoint", "demand", "climate", "advance", "boost", "resume")
 HUB_CONTROLS = ("house_mode", "holiday_return")
 

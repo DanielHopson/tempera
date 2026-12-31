@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from .const import DOMAIN
 from .engine.actual import ActualBoilerTracker, on_intervals
 from .engine.antibounce import analyse
-from .engine.boiler import BoilerState, DemandSource, EXTERNAL_START, counted_sources, heartbeat_expired, tick
+from .engine.boiler import BoilerState, DemandSource, EXTERNAL_START, counted_sources, tick
 from .engine.config_io import FullConfig, RoomBinding, config_from_dict, config_to_dict, ranges_to_dict
 from .engine.driver import TrvDriverState, TrvLive, apply_calls, plan_trv
 from .engine.events import EventLog
@@ -46,10 +46,12 @@ from .engine.room import (
 )
 from .engine.slope import SlopeTracker
 from .engine.sources import Offsets, Reading, Sensor, choose
+from .engine.validate import repair
 from .engine.watchdog import RoomWatch, check_boiler, check_room
 from .ha_services import make_check_workday, make_do_call, make_get_forecast, make_get_history
 from .engine.learning import fit
 from .learn import LearningMixin
+from .care import CareMixin
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -64,14 +66,20 @@ ASSUMED_OUTDOOR = 8.0
 SAVE_EVERY = timedelta(minutes=2)
 SAVE_HISTORY_EVERY = timedelta(minutes=15)
 FORECAST_EVERY = timedelta(hours=1)
+FAIL_LIMIT = 3  # this many refreshes must fail in a row, over at least FAIL_AFTER_S, to stop the heating
+FAIL_AFTER_S = 180
 UNAVAILABLE = ("unknown", "unavailable", None)
 
 
-class TemperaCoordinator(LearningMixin):
+class TemperaCoordinator(CareMixin, LearningMixin):
     def __init__(self, hass: "HomeAssistant", storage: "TemperaStorage") -> None:
         self.hass = hass
         self.storage = storage
-        self.config: FullConfig = config_from_dict(storage.config.get("tempera_config", {}), force_observe=False)
+        stored = storage.config.get("tempera_config", {})
+        stored, repaired = repair(stored)
+        if repaired:
+            storage.config["tempera_config"] = stored
+        self.config: FullConfig = config_from_dict(stored, force_observe=False)
         self.events: EventLog = storage.events
         self.rollups: Rollups = storage.rollups
         self.history: History = getattr(storage, "history", None) or History()
@@ -92,7 +100,20 @@ class TemperaCoordinator(LearningMixin):
         self.watch: dict[str, RoomWatch] = {rid: RoomWatch.from_dict(raw) for rid, raw in runtime.get("watch", {}).items() if rid in self.config.rooms}
         self.health = HealthState.from_dict(runtime.get("health", {}))
         self._init_learning()
+        self._init_care(runtime)
+        self.failure: str | None = None  # why Tempera has given up controlling, until a refresh works again
+        self._failures = 0
+        self._failing_since = None
+        self._last_ok = None
+        self._reported: list[str] = []
+        # called with the list of problems when it changes; set by the integration setup
+        self.report_problems: Callable[[list[str]], None] = lambda problems: None
+        # ask for another refresh in this many seconds; set once running
+        self._soon: Callable[[float], None] = lambda seconds: None
         self._get_history = make_get_history(hass)
+        for note in repaired:
+            self.events.append(Event(datetime.now().astimezone(), EventKind.ERROR,
+                                     f"A saved setting could not be used and was corrected: {note}", None, "repaired", {}))
         self._boiler_stall = bool(runtime.get("boiler_stall", False))
         # Rooms whose valves are keeping a path open for the boiler; kept open until it is off.
         self._path = set(self.boiler_state.on_sources) - {EXTERNAL_START}
@@ -147,6 +168,26 @@ class TemperaCoordinator(LearningMixin):
             await self.async_refresh()
 
         self._unsub.append(async_track_time_interval(self.hass, _tick, timedelta(seconds=REFRESH_SECONDS)))
+
+        # On its own timer, so that it still runs if a refresh hangs.
+        async def _beat(now) -> None:
+            await self.async_check_heartbeat()
+
+        self._unsub.append(async_track_time_interval(self.hass, _beat, timedelta(seconds=REFRESH_SECONDS)))
+        waiting: dict[str, Any] = {}
+
+        def _soon(seconds: float) -> None:
+            def _due() -> None:
+                waiting.pop("timer", None)
+                self.hass.async_create_task(self.async_refresh())
+
+            if "timer" not in waiting:
+                waiting["timer"] = self.hass.loop.call_later(seconds, _due)
+
+        self._soon = _soon
+        self._unsub.append(lambda: waiting.pop("timer").cancel() if "timer" in waiting else None)
+        self._started_at = self._started_at or self._now()
+        self._last_ok = self._now()
         watched = self._watched_entities()
         if watched:
             async def _changed(event) -> None:
@@ -228,7 +269,7 @@ class TemperaCoordinator(LearningMixin):
             try:
                 working = await self._check_workday(entity, day)
             except Exception as err:  # not cached, so it is tried again on the next refresh
-                self._log_once("workday", Event(self._now(), EventKind.ERROR, f"Could not check {day} with {entity}: {err}", None, "workday", {}))
+                self._log_once("workday", Event(self._now(), EventKind.ERROR, f"Could not check for bank holidays with {entity}: {err}", None, "workday", {}))
                 return False
             today = self._now().date()
             self._bh_cache = {d: v for d, v in self._bh_cache.items() if d >= today - timedelta(days=1)}
@@ -301,8 +342,53 @@ class TemperaCoordinator(LearningMixin):
             if self._done >= mine:
                 return
             covering = self._asked
-            await self._refresh()
+            try:
+                await self._refresh()
+            except Exception as err:  # a fault here must never leave the boiler running unwatched
+                _LOGGER.exception("Tempera could not update")
+                await self._failed(f"{type(err).__name__}: {err}")
+            else:
+                self._last_ok = self._now()
+                self._failures, self._failing_since = 0, None
+                if self.failure:
+                    self.failure = None
+                    self._forget_dials()  # something else may have set the valves meanwhile
+                    self._log(Event(self._last_ok, EventKind.DECISION, "Tempera is updating again", None, "recovered", {}))
+                    self._notify()
             self._done = covering
+
+    async def _failed(self, why: str) -> None:
+        now = self._now()
+        self._failures += 1
+        self._failing_since = self._failing_since or now
+        self._soon(REFRESH_SECONDS)
+        if self._failures >= FAIL_LIMIT and (now - self._failing_since).total_seconds() >= FAIL_AFTER_S:
+            await self._give_up(f"Tempera cannot update ({why})")
+
+    async def async_check_heartbeat(self) -> None:
+        """Stop the heating if no refresh has finished for too long (a hung or endlessly failing one)."""
+        now = self._now()
+        if self._last_ok and (now - self._last_ok).total_seconds() > self.config.boiler.heartbeat_timeout_s:
+            await self._give_up("Tempera has stopped updating")
+
+    async def _give_up(self, why: str) -> None:
+        """Turn the boiler off and report it. The entities show unavailable until a refresh works again."""
+        if self.failure:
+            return
+        self.failure = why
+        now = self._now()
+        self._log(Event(now, EventKind.ERROR, f"{why}: turning the boiler off", None, "failed", {}))
+        if self.config.hub.mode == "active":
+            self.boiler_state = BoilerState(off_since=now, last_tick=now)
+            try:
+                await self._boiler_command("off", False, now)
+            except Exception:
+                _LOGGER.exception("Tempera could not turn the boiler off")
+        self._notify()
+
+    @property
+    def healthy(self) -> bool:
+        return self.failure is None
 
     async def _refresh(self) -> None:
         now = self._now()
@@ -316,6 +402,7 @@ class TemperaCoordinator(LearningMixin):
             return
 
         self.outdoor = outdoor
+        smoothed = self._smooth_outdoor(outdoor, now)
         await self._load_forecast(now)
         forecast_outdoor, forecast_high = self._forecast_ahead(now)
         workday = self._is_on(hub.workday_entity, True)
@@ -328,6 +415,8 @@ class TemperaCoordinator(LearningMixin):
         bh_tomorrow = await self._bank_holiday(now.date() + timedelta(days=1))
         bh_yesterday = await self._bank_holiday(now.date() - timedelta(days=1))
 
+        settling = (now - self._started_at).total_seconds() < STARTUP_GRACE_S
+        self._watch_dials(now, settling)
         rooms: dict[str, tuple[Any, RoomInputs, RoomState]] = {}
         for rid, (rcfg, b) in cfg.rooms.items():
             reading = self._room_temperature(rid, rcfg, b, now)
@@ -341,6 +430,8 @@ class TemperaCoordinator(LearningMixin):
             inp = RoomInputs(
                 current_temp=cur,
                 outdoor_temp=outdoor,
+                outdoor_smoothed=smoothed,
+                settling=settling,
                 context=Context.HOME,
                 presence=presence,
                 workday=workday,
@@ -370,7 +461,9 @@ class TemperaCoordinator(LearningMixin):
             actual_valves[rid] = actual
             cur_temp = rooms[rid][1].current_temp
             self.rollups.record_room_sample(now, rid, cur_temp, d.setpoint, d.demand)
-            if self.guard.allowed(rid):
+            if rid in self._exercising:
+                pass  # the valve is meant to be open now
+            elif self.guard.allowed(rid):
                 # Only a room Tempera really drives can be judged: in Observe the house follows something else.
                 res_w = check_room(self.config.watchdog, self.watch.get(rid, RoomWatch()), now, rid, rcfg.name,
                                    d.demand, cur_temp,
@@ -415,6 +508,7 @@ class TemperaCoordinator(LearningMixin):
                 self._actual.restore(self._actual_saved, now)
                 self._actual_saved = {}
             new_events.extend(self._actual.observe(now, self.actual_boiler_on))
+        self._check_switch(now)
 
         res = tick(cfg.boiler, self.boiler_state, now, sources, actual_on=self.actual_boiler_on if hub_active else None)
         self.boiler_state = res.state
@@ -433,21 +527,41 @@ class TemperaCoordinator(LearningMixin):
 
         if res.command:
             await self._boiler_command(res.command, res.keep_alive, now)
-        elif hub_active and heartbeat_expired(cfg.boiler, self.boiler_state, now):
-            await self._boiler_command("off", False, now)
 
+        self._exercise_valves(now)
         await self._drive_trvs(now)
-        await self._sync_switches(now)
-        self._observe_learning(now, outdoor, rooms)
-        self.history.add(now, outdoor, {rid: (rooms[rid][1].current_temp, d.setpoint, d.demand)
-                                        for rid, d in self.decisions.items()})
-        self._suggest(now)
-        await self._auto_apply(now)
+        await self._child_locks(now)
         self.last_refresh = now
-        await self._update_lows(now)
-        self._dirty = True
-        await self._save()
+        await self._extras(now, outdoor, rooms)
         self._notify()
+
+    async def _extras(self, now, outdoor, rooms) -> None:
+        """Everything that is not controlling the heating: a fault in one of these is reported, but does
+        not stop the heating as a fault in the control would."""
+        async def linked() -> None:
+            await self._sync_switches(now)
+
+        async def learning() -> None:
+            self._observe_learning(now, outdoor, rooms)
+            self.history.add(now, outdoor, {rid: (rooms[rid][1].current_temp, d.setpoint, d.demand)
+                                            for rid, d in self.decisions.items()})
+            self._suggest(now)
+            await self._auto_apply(now)
+
+        async def lows() -> None:
+            await self._update_lows(now)
+
+        async def saving() -> None:
+            self._dirty = True
+            await self._save()
+
+        for step in (linked, learning, lows, saving):
+            try:
+                await step()
+            except Exception as err:
+                _LOGGER.exception("Tempera: %s failed", step.__name__)
+                self._log_once("extra_" + step.__name__, Event(now, EventKind.ERROR, f"{step.__name__} failed: {err}",
+                                                               None, "failed_extra", {}))
 
     # ------------------------------------------------------------ the house mode
 
@@ -783,7 +897,10 @@ class TemperaCoordinator(LearningMixin):
 
     def problems(self) -> list[str]:
         """Everything wrong right now, from the fault checks and the control watchdog."""
-        out = self.health.problems()
+        out = [self.failure] if self.failure else []
+        out += self.health.problems()
+        if self.switch_fault:
+            out.append(self.switch_fault)
         # Just after a restart the sensors have not reported yet; that is not a fault.
         starting = self._started_at is not None and (self._now() - self._started_at).total_seconds() < STARTUP_GRACE_S
         for rid, d in self.decisions.items():
@@ -837,7 +954,11 @@ class TemperaCoordinator(LearningMixin):
         sw = self.config.boiler.switch_entity
         if not sw:
             return  # no boiler switch configured yet: the engine runs in shadow only
+        if command == "on" and self.failure:
+            return  # stays off until a whole refresh has worked
         service = "turn_on" if command == "on" else "turn_off"
+        if self.config.hub.mode == "active":
+            self._switch_asked(command == "on", now)
         sent = await self.guard.call("switch", service, {"entity_id": sw}, reason="boiler " + command)
         if not sent and not keep_alive:
             self._log_would("boiler", f"Observe: boiler would be switched {command}")
@@ -857,12 +978,15 @@ class TemperaCoordinator(LearningMixin):
                     closing_available=self._there(trv.closing_number),
                 )
                 key = (rid, trv.climate_id)
+                if self._dial_pending(rid, trv.climate_id):
+                    continue  # someone is turning it: do not write over them
                 calls, new_state = plan_trv(d, trv, live, self._trv_state.get(key, TrvDriverState()), now, self.config.driver)
                 self._trv_state[key] = new_state
                 all_calls.extend(calls)
             if not all_calls:
                 continue
             if self.guard.allowed(rid):
+                self._dial_told(rid, all_calls, now)
                 await apply_calls(self.guard, all_calls, rid)
             else:
                 sig = "; ".join(f"{c.data.get('entity_id')}:{c.service}:{c.data.get('temperature', c.data.get('value', c.data.get('hvac_mode')))}" for c in all_calls)
@@ -909,6 +1033,7 @@ class TemperaCoordinator(LearningMixin):
             "boiler_stall": self._boiler_stall,
             "actual": self._actual.to_dict(now),
             "heated_to": self.rollups.heated_to,
+            **self._care_runtime(),
         }
         await self.storage.async_save_config()
         await self.storage.async_save_events()
@@ -921,8 +1046,18 @@ class TemperaCoordinator(LearningMixin):
         self._last_save, self._dirty = now, False
 
     def _notify(self) -> None:
+        try:
+            found = self.problems() + self.low_batteries()  # Repairs lists both
+            if found != self._reported:
+                self.report_problems(found)
+                self._reported = found
+        except Exception:
+            _LOGGER.exception("Tempera could not report its problems")
         for cb in list(self._listeners):
-            cb()
+            try:
+                cb()
+            except Exception:
+                _LOGGER.exception("Tempera could not update an entity")
 
     # ------------------------------------------------------------ read model for entities
 
@@ -1213,7 +1348,8 @@ class TemperaCoordinator(LearningMixin):
                     "message": d.message if d else None,
                     "boost_until": st.boost_until.isoformat() if st and st.boost_until else None,
                     "safety": "; ".join(
-                        ([d.numbers["safety"]] if d and d.numbers.get("safety") else []) + self.health.problems(rid)) or None,
+                        ([d.numbers["safety"]] if d and d.numbers.get("safety") else []) + self.health.problems(rid)
+                        + self.low_batteries(rid)) or None,
                 }
             )
         ha_floors, area_floor = self.floor_source()

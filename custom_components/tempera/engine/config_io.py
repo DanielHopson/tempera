@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
+from .validate import BOILER, DRIVER, PARAMS, ROOM, check_numbers
 from .antibounce import AntiBounceConfig
 from .boiler import BoilerConfig
 from .driver import DriverSettings, TrvConfig
@@ -18,6 +19,7 @@ from .layout import parse_floors
 from .watchdog import WatchdogConfig
 from .modes import default_modes, parse_modes
 from .room import (
+    DIAL_CHOICES,
     DAY_MODES,
     HEATING_STYLES,
     DEFAULT_MATRIX,
@@ -97,7 +99,7 @@ SHARED = {
         "minutes_per_degree", "dead_time_minutes", "trickle_enabled", "tolerance_lower", "tolerance_upper",
         "coast_margin", "coef_int", "coef_ext", "valve_policy", "call_open_pct", "min_open_pct", "min_open_trvs",
         "valve_limits", "window_open_delay_min", "window_close_delay_min", "stale_after_min", "stale_trv_after_min", "quiet_warn_min",
-        "default_on_percent", "learning", "mpd_per_outdoor_deg", "cooling_rate",
+        "default_on_percent", "learning", "mpd_per_outdoor_deg", "cooling_rate", "dial",
     ),
 }
 INHERITABLE = tuple(k for keys in SHARED.values() for k in keys)
@@ -209,6 +211,7 @@ def _minutes(raw: dict[str, Any], key: str, default: float) -> float:
 
 def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
     rid = raw["id"]
+    check_numbers(f"{raw.get('name', rid)}: ", raw, ROOM)
     old = {"schedule", "steps"} & set(raw)
     if old:  # refuse rather than load a room that would silently never heat
         raise ValueError(f"{raw.get('name', rid)}: {sorted(old)} is no longer used, give time ranges instead")
@@ -263,7 +266,10 @@ def room_from_dict(raw: dict[str, Any]) -> tuple[RoomConfig, RoomBinding]:
         learning=raw.get("learning", "suggest"),
         mpd_per_outdoor_deg=raw.get("mpd_per_outdoor_deg"),
         cooling_rate=raw.get("cooling_rate"),
+        dial=raw.get("dial", "follow"),
     )
+    if cfg.dial not in DIAL_CHOICES:
+        raise ValueError(f"{cfg.name}: the radiator dial is {', '.join(DIAL_CHOICES)}")
     if cfg.learning not in ("off", "suggest", "auto"):
         raise ValueError(f"{cfg.name}: learning is off, suggest or auto")
     for key in ("mpd_per_outdoor_deg", "cooling_rate"):
@@ -342,6 +348,7 @@ def full_room_dict(cfg: RoomConfig, b: RoomBinding) -> dict[str, Any]:
         "learning": cfg.learning,
         "mpd_per_outdoor_deg": cfg.mpd_per_outdoor_deg,
         "cooling_rate": cfg.cooling_rate,
+        "dial": cfg.dial,
     }
     if cfg.presence:
         out["presence"] = {"sources": list(cfg.presence.sources), "match": cfg.presence.match}
@@ -418,6 +425,10 @@ def config_from_dict(raw: dict[str, Any], *, force_observe: bool = False) -> Ful
         **{k: hub_raw[k] for k in _HUB_FIELDS if k in hub_raw},
     )
     p = raw.get("params", {})
+    check_numbers("params.", p, PARAMS)
+    check_numbers("boiler.", raw.get("boiler", {}), BOILER)
+    check_numbers("driver.", raw.get("driver", {}), DRIVER)
+    check_numbers("hub.", hub_raw, {"oil_litres_per_hour": (0, 100), "event_retention_days": (1, 3650)})
     matrix = _matrix(p.get("house_temps", {}))
     param_fields = {k: v for k, v in p.items() if k != "house_temps"}
     if "bank_holiday_follows" in param_fields:
@@ -427,6 +438,8 @@ def config_from_dict(raw: dict[str, Any], *, force_observe: bool = False) -> Ful
         raise ValueError(f"heating_style must be one of {', '.join(HEATING_STYLES)}")
     boiler = BoilerConfig(**raw.get("boiler", {}))
     driver = DriverSettings(**raw.get("driver", {}))
+    if driver.setpoint_strategy not in ("room_setpoint", "max_when_demand"):
+        raise ValueError("driver.setpoint_strategy must be room_setpoint or max_when_demand")
     checks = {}
     for name, kind in (("watchdog", WatchdogConfig), ("health", HealthConfig), ("antibounce", AntiBounceConfig)):
         values = {k: v for k, v in (raw.get(name) or {}).items() if v is not None}

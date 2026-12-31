@@ -15,7 +15,7 @@ JS_FILE = "tempera-panel.js"
 CARDS_FILE = "tempera-cards.js"
 MORE_CARDS_FILE = "tempera-cards-more.js"
 ROOMS_CARD_FILE = "tempera-cards-home.js"
-VERSION = "0.14.1"  # bump to bust the browser cache when the panel JS changes
+VERSION = "0.15.0"  # bump to bust the browser cache when the panel JS changes
 
 
 async def async_register(hass: "HomeAssistant") -> None:

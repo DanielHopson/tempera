@@ -29,6 +29,7 @@ class HealthConfig:
     passing_rise: float = 1.0
     min_rise: float = 0.1
     max_gap_minutes: float = 5.0  # a longer gap between looks (restart) starts timing again
+    battery_low_pct: float = 20.0  # a radiator valve battery at or below this is reported
 
 
 @dataclass(frozen=True)

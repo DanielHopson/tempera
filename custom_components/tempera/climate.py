@@ -49,7 +49,7 @@ async def async_setup_entry(hass: "HomeAssistant", entry: "ConfigEntry", async_a
 
         @property
         def available(self) -> bool:
-            return bool(self._known())
+            return coord.healthy and bool(self._known())
 
         def _current(self):
             return self._mean(coord.decisions[r].numbers.get("current") for r in self._known())

@@ -19,6 +19,9 @@ NO_EVENT = 9999.0
 MIN_NONZERO_OPEN = 3.0  # a TRV can lose calibration below about 3% open, so never send 1-2%
 
 
+DIAL_CHOICES = ("follow", "ignore", "lock")
+
+
 class RoomMode(str, Enum):
     COMFORT = "comfort"
     ECO = "eco"
@@ -191,6 +194,7 @@ class HubParams:
     unknown_temp_lead_minutes: float = 60.0
     boost_hold_minutes: float = 120.0
     cutout_margin: float = 1.0  # no comfort heating when outdoor >= comfort - margin
+    cutout_smoothing_hours: float = 6.0  # that outdoor temperature is averaged over about this long
     # Forecast-aware: when the forecast high for today is at or above this, preheat is skipped.
     forecast_skip_preheat_high: float | None = None
     # Which day's ranges a weekday bank holiday uses: "mon".."sun", or "own" for the bank_holiday list.
@@ -263,6 +267,9 @@ class RoomConfig:
     learning: str = "suggest"  # off | suggest | auto
     mpd_per_outdoor_deg: float | None = None  # warm-up time against outside temperature (replaces cold_multiplier)
     cooling_rate: float | None = None  # share of the indoor-outdoor gap lost per hour; sets the early stop
+    # A turn of a radiator valve's own dial: "follow" holds that temperature until the next change,
+    # "ignore" puts it back, "lock" also turns on the valve's child lock.
+    dial: str = "follow"
 
 
 # ---------------------------------------------------------------- runtime
@@ -291,6 +298,8 @@ class RoomInputs:
     mode_name: str | None = None  # a house mode is deciding this room
     house_mode: bool = False  # a house mode is on (whether or not it changes this room)
     paused_until: datetime | None = None  # all heating is off for a while
+    outdoor_smoothed: float | None = None  # used to decide that it is too warm to heat
+    settling: bool = False  # just started: sensors have not all reported yet
 
 
 @dataclass(frozen=True)
@@ -674,7 +683,8 @@ def evaluate_steps(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: Room
 
     cold_ok = True
     if code != "unoccupied" and eff > eco_t + 1e-9:
-        cold_ok = out < eff - hub.cutout_margin
+        warm = out if inp.outdoor_smoothed is None else inp.outdoor_smoothed
+        cold_ok = warm < eff - hub.cutout_margin
         if not cold_ok:
             eff, mode, code = eco_t, RoomMode.ECO, "cutout"
 
@@ -736,6 +746,9 @@ def evaluate_wanted(cfg: RoomConfig, hub: HubParams, inp: RoomInputs, state: Roo
 
 
 # ---------------------------------------------------------------- the decision (pass 2)
+
+
+BLIND_MINUTES_PER_HOUR = 15
 
 
 def _fmt(t: float) -> str:
@@ -871,7 +884,10 @@ def decide(
     valve = 0.0
     safety_note = None
     if cur is None:
-        demand = mode is not RoomMode.ECO and mode is not RoomMode.FROST
+        heating = mode is not RoomMode.ECO and mode is not RoomMode.FROST
+        # Blind heating is for frost safety only: nothing new while sensors may still be arriving, and
+        # after that for part of each hour rather than without end.
+        demand = heating and (state.demand if inp.settling else now.minute < BLIND_MINUTES_PER_HOUR)
         valve = _fallback_valve(cfg) if demand else 0.0
         safety_note = "no usable room temperature"
     else:

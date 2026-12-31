@@ -1,7 +1,7 @@
 /* Schedule, Modes, Insights, Setup and the admin tabs of a room.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.14.1";
+import { Base } from "./tempera-base.js?v=0.15.0";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, asWeek, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
@@ -9,9 +9,9 @@ import {
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
   ROOM_TABS, groupEvents, helpPanel, houseMessage, HOUSE_ACTIONS, keepState, menuRow, subTabs, tip,
-} from "./tempera-lib.js?v=0.14.1";
-import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.14.1";
-import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.14.1";
+} from "./tempera-lib.js?v=0.15.0";
+import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.15.0";
+import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.15.0";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
@@ -29,6 +29,7 @@ const ADVANCED = [
     ["trickle_enabled", "Keep warm while other rooms heat", "bool"],
   ]],
   ["Valves and windows", "heating", [
+    ["dial", "Turning the radiator's own dial", "select", ["follow", "ignore", "lock"], "Follow: the room holds it until the next change. Ignore: it is put back. Lock: also turns on the child lock"],
     ["valve_policy", "Valves while heating", "select", ["decisive", "proportional"], "Decisive: open wide when cold, shut when warm"],
     ["call_open_pct", "Valve opening while heating (%)", "number", 5],
     ["min_open_pct", "Never open less than (%)", "number", 5],
@@ -1313,6 +1314,7 @@ export class TemperaAdminPanel extends Base {
       ${num("Passing valve: warms by at least (°C)", "health.passing_rise", 0.1)}
       ${num("Not warming: rises by less than (°C)", "health.min_rise", 0.1)}
       ${num("Start timing again after a gap of (min)", "health.max_gap_minutes")}
+      ${num("Valve battery is low at (%)", "health.battery_low_pct")}
       ${num("Stall: calling this long with no rise (min)", "watchdog.stall_minutes")}
       ${num("Stall: temperature must rise within (min)", "watchdog.rise_window_min")}
       ${num("Stall: by at least (°C)", "watchdog.min_rise", 0.1)}
@@ -1349,11 +1351,15 @@ export class TemperaAdminPanel extends Base {
       ${num("Return from holiday: ignore presence sensors for (min)", "params.holiday_return_grace_minutes")}
       ${num("Warm-up when the room temperature is unknown (min)", "params.unknown_temp_lead_minutes")}
       ${num("No heating when outside is within (°C) of the target", "params.cutout_margin", 0.5)}
+      ${num("…judged on outside temperature averaged over (hours)", "params.cutout_smoothing_hours", 0.5, "0: the latest reading")}
       ${num("Skip warm-up if forecast high is at least (°C)", "params.forecast_skip_preheat_high", 0.5, "Not used yet")}`)}
     ${this._details("commands", "Valve commands", `
       ${num("Repeat an unanswered valve command after (s)", "driver.resend_seconds")}
       ${num("Setpoint tolerance (°C)", "driver.setpoint_tolerance", 0.1)}
-      ${this._f("Valve setpoint strategy", "driver.setpoint_strategy", { type: "select", options: ["room_setpoint", "max_when_demand"] })}`)}`;
+      ${this._f("Valve setpoint strategy", "driver.setpoint_strategy", { type: "select", options: ["room_setpoint", "max_when_demand"] })}
+      ${num("Exercise an idle valve after (days)", "driver.exercise_days", 1, "0: never. Done with the boiler off")}
+      ${num("…for (min)", "driver.exercise_minutes")}
+      ${num("…starting from (hour of day)", "driver.exercise_hour")}`)}`;
     return part === "boiler" ? control + reads + boiler : rest + checks;
   }
 
