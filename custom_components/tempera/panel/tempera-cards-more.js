@@ -8,9 +8,8 @@
  */
 import {
   TemperaHouseCard, STYLE, HOUSE_STYLE, activeType, advanceLabel, cap, clock, deg, define, esc, headings, hhmm,
-  nextChange,
-} from "./tempera-cards.js?v=0.17.2";
-import { GROUP_BY, addRange, dayGraph, moveRange, niceDay, toList, toRows, typeColour } from "./tempera-lib.js?v=0.17.2";
+  nextChange, openRoom } from "./tempera-cards.js?v=0.18.0";
+import { GROUP_BY, addRange, dayGraph, moveRange, niceDay, toList, toRows, typeColour } from "./tempera-lib.js?v=0.18.0";
 
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAME = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday", bank_holiday: "Bank holiday" };
@@ -21,7 +20,7 @@ const weekdayKey = (iso) => WEEKDAYS[(new Date(`${iso}T12:00:00Z`).getUTCDay() +
 const isNumber = (v) => String(v).trim() !== "" && !isNaN(Number(v));
 
 const MORE_STYLE = `
-  :host { --tp-plan:#d9480f; --tp-room:var(--primary-color,#0b57d0); --tp-out:#8a9099; }
+  :host { --tp-plan:#d9480f; --tp-room:var(--primary-color,#0b57d0); --tp-out:#8a9099; --tp-keep:#ab47bc; }
   input[type=time] { width:132px; }
   .center { text-align:center; } .center .line { justify-content:center; }
   .dial { display:block; width:100%; max-width:240px; margin:0 auto; }
@@ -43,7 +42,8 @@ const MORE_STYLE = `
   svg.graph { display:block; }
   svg.graph text { font-size:11px; fill:var(--secondary-text-color); }
   svg.graph .grid { stroke:var(--divider-color); fill:none; }
-  svg.graph .heat { fill:var(--tp-plan); opacity:.14; }
+  svg.graph .heat { fill:var(--tp-plan); opacity:.22; }
+  svg.graph .keepwarm { fill:var(--tp-keep); opacity:.38; }
   svg.graph .now { stroke:var(--primary-text-color); }
   .nav { display:flex; justify-content:space-between; align-items:center; gap:8px; }
   .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--secondary-text-color); }
@@ -142,10 +142,7 @@ class TemperaCard extends TemperaHouseCard {
     if (!b || b.disabled) return undefined;
     const { action, room } = b.dataset;
     if (action === "boost" || action === "unboost") return this._send({ type: "tempera/boost", room_id: room, cancel: action === "unboost" });
-    if (action === "open") {
-      history.pushState(null, "", `/tempera/room/${room}`);
-      return window.dispatchEvent(new CustomEvent("location-changed"));
-    }
+    if (action === "open") return openRoom(this._hass, room);
     return super._click(e);
   }
 
@@ -329,7 +326,7 @@ class TemperaGraphCard extends TemperaCard {
           <button class="btn secondary" data-action="day" data-by="1" aria-label="Next day" ${this.offset >= 7 ? "disabled" : ""}>›</button></div>` : ""}
         ${this.note?.room === r.id ? `<div class="err">${esc(this.note.text)}</div>` : ""}
         ${dayGraph(this.day, { width: 346, height, axes: true, label: `${r.name}, ${name}` })}
-        ${this._on("legend") ? `<div class="legend">${item("var(--tp-plan)", "Target")}${item("var(--tp-room)", "Room (dashed: predicted)")}${item("var(--tp-out)", "Outside")}<span>Shading: heating</span></div>` : ""}`;
+        ${this._on("legend") ? `<div class="legend">${item("var(--tp-plan)", "Target")}${item("var(--tp-room)", "Room (dashed: predicted)")}${item("var(--tp-out)", "Outside")}${item("var(--tp-plan)", "Shading: heating")}${item("var(--tp-keep)", "Shading: keep warm")}</div>` : ""}`;
     });
   }
 }

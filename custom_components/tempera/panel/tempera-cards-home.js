@@ -1,8 +1,8 @@
 /* - tempera-rooms-card : the whole house built from your floors, groups and rooms. Nothing to set up.
  * Plain ES module, no build step. What may be changed is enforced by the backend; this file only draws.
  */
-import { TemperaHouseCard, STYLE, advanceLabel, cap, clock, deg, define, esc, nextChange } from "./tempera-cards.js?v=0.17.2";
-import { headed, pauseControl, typeColour } from "./tempera-lib.js?v=0.17.2";
+import { TemperaHouseCard, STYLE, advanceLabel, cap, clock, deg, define, esc, nextChange, openRoom } from "./tempera-cards.js?v=0.18.0";
+import { headed, pauseControl, typeColour } from "./tempera-lib.js?v=0.18.0";
 
 const ICON = {
   comfort: "M7 10V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3M3 12a2 2 0 0 1 4 0v2h10v-2a2 2 0 0 1 4 0v5H3zM5 17v2M19 17v2",
@@ -88,6 +88,7 @@ export class TemperaRoomsCard extends TemperaHouseCard {
     } else if (action === "boost" || action === "unboost") {
       this._send({ type: "tempera/boost", room_id: room, cancel: action === "unboost" });
     } else if (action === "open") {
+      if (!this.inPanel) return openRoom(this._hass, room); // on a dashboard, stay on it
       history.pushState(null, "", `/tempera/room/${room}`);
       window.dispatchEvent(new CustomEvent("location-changed"));
     } else super._click(e);

@@ -3,6 +3,15 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.18.0 - 1 January 2027
+
+Keep warm has its own colour on the temperature graphs, and room detail opens over your dashboard.
+
+- Heating done by **keep warm** is now shaded purple. All other heating stays as before. The key shows both.
+- Graphs for times before this update keep the old single colour.
+- Tapping a room's name on a dashboard card now opens its detail and today's graph in a window over that
+  dashboard, with a **Close** button. Before, it went to the Tempera page, which a kiosk display cannot leave.
+
 ## 0.17.2 - 1 January 2027
 
 Keep-warm only runs while another room needs heat.

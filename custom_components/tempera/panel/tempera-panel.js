@@ -3,12 +3,12 @@
  * - <tempera-admin-panel> : schedule, modes, insights and setup for admins and named users (tempera-admin.js)
  * All access control is enforced by the backend websocket API; this file only draws the UI.
  */
-import { TemperaAdminPanel } from "./tempera-admin.js?v=0.17.2";
-import "./tempera-cards-home.js?v=0.17.2";
-import { Base } from "./tempera-base.js?v=0.17.2";
+import { TemperaAdminPanel } from "./tempera-admin.js?v=0.18.0";
+import "./tempera-cards-home.js?v=0.18.0";
+import { Base } from "./tempera-base.js?v=0.18.0";
 import { activeType, advanceLabel, headed, HOUSE_ACTIONS, helpPanel, houseControl, houseMessage, keepState, lowText, ROOM_TABS, subTabs,
   STYLE, addDays, cap, dayGraph, duration, esc, fmtSet, fmtTemp, fmtTime, hhmm, niceDay, toMin, valueAt,
-} from "./tempera-lib.js?v=0.17.2";
+} from "./tempera-lib.js?v=0.18.0";
 
 const STEP = 0.5;
 const SEND_AFTER_MS = 700;
@@ -281,6 +281,7 @@ class TemperaHomePanel extends Base {
     if (!slot) { this.card = null; return; }
     if (!this.card) {
       this.card = document.createElement("tempera-rooms-card");
+      this.card.inPanel = true; // in Tempera itself a room name goes to the room's own page
       this.card.setConfig({});
       this.card.hass = this._hass;
     }
@@ -303,7 +304,7 @@ class TemperaHomePanel extends Base {
 
   _legend() {
     const item = (colour, text) => `<span><i style="background:${colour}"></i>${text}</span>`;
-    return `<div class="legend">${item("var(--tp-plan)", "Target")}${item("var(--tp-room)", "Room (dashed: predicted)")}${item("var(--tp-out)", "Outside")}<span>Shading: heating</span></div>`;
+    return `<div class="legend">${item("var(--tp-plan)", "Target")}${item("var(--tp-room)", "Room (dashed: predicted)")}${item("var(--tp-out)", "Outside")}${item("var(--tp-plan)", "Shading: heating")}${item("var(--tp-keep)", "Shading: keep warm")}</div>`;
   }
 
   _nudgers(r, size = "") {

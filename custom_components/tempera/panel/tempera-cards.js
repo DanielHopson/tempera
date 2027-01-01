@@ -4,7 +4,7 @@
  * What may be changed, and within which limits, is enforced by the backend; this file only draws.
  */
 
-import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour, typeLabel } from "./tempera-lib.js?v=0.17.2";
+import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour, typeLabel } from "./tempera-lib.js?v=0.18.0";
 
 export const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -521,6 +521,33 @@ export class TemperaHouseCard extends TemperaOverviewCard {
     const title = this.config.title ?? "Heating";
     this._paint(`<ha-card>${title ? `<h2>${esc(title)}</h2>` : ""}${body}</ha-card>`);
   }
+}
+
+/** One room's detail in a window over the dashboard, so that a wall display never leaves its own page. */
+export function openRoom(hass, roomId) {
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("aria-label", "Room detail");
+  dialog.style.cssText = "box-sizing:border-box;width:min(440px,94vw);max-height:92vh;overflow:auto;padding:8px;border:0;border-radius:16px;"
+    + "background:var(--card-background-color,#fff);color:var(--primary-text-color,#111);box-shadow:0 8px 32px rgba(0,0,0,.4)";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "\u2715 Close";
+  close.style.cssText = "display:block;margin-left:auto;min-height:44px;padding:0 16px;font:inherit;cursor:pointer;"
+    + "border:1px solid var(--divider-color,#ccc);border-radius:10px;background:none;color:inherit";
+  const room = document.createElement("tempera-room-card");
+  room.setConfig({ room: roomId, graph: true, dial: false });
+  room.hass = hass;
+  const shut = () => dialog.close();
+  close.addEventListener("click", shut);
+  // a tap on the dimmed page around the window closes it
+  dialog.addEventListener("click", (e) => { if (e.target === dialog) shut(); });
+  // taps in here must not reach a pop-up underneath, which would take them as taps outside it
+  for (const type of ["click", "pointerdown", "mousedown", "touchstart"]) dialog.addEventListener(type, (e) => e.stopPropagation());
+  window.addEventListener("popstate", shut);
+  dialog.addEventListener("close", () => { window.removeEventListener("popstate", shut); dialog.remove(); });
+  dialog.append(close, room);
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 export const define = (name, cls) => customElements.get(name) || customElements.define(name, cls);

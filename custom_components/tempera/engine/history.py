@@ -1,6 +1,7 @@
 """Recent temperatures, kept for the graphs. No Home Assistant imports.
 
-One sample per room every five minutes: [minute of the day, room temperature, target, asking for heat].
+One sample per room every five minutes: [minute of the day, room temperature, target, asking for heat,
+keeping warm]. Rows saved before 0.18.0 have no last item.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ class History:
         self.keep_days = keep_days
         self.days: dict[str, dict[str, Any]] = {}
 
-    def add(self, now: datetime, outdoor: float | None, rooms: dict[str, tuple[float | None, float, bool]]) -> bool:
+    def add(self, now: datetime, outdoor: float | None, rooms: dict[str, tuple]) -> bool:
         """Record at most once per five-minute slot. True if something was added."""
         key = now.date().isoformat()
         slot = (now.hour * 60 + now.minute) // SAMPLE_MINUTES * SAMPLE_MINUTES
@@ -28,11 +29,11 @@ class History:
         if outdoor is not None and (not day["out"] or day["out"][-1][0] < slot):
             day["out"].append([slot, round(outdoor, 1)])
             added = True
-        for rid, (temp, target, heating) in rooms.items():
+        for rid, (temp, target, heating, *keep) in rooms.items():
             rows = day["rooms"].setdefault(rid, [])
             if rows and rows[-1][0] >= slot:
                 continue
-            rows.append([slot, None if temp is None else round(temp, 2), round(target, 1), int(heating)])
+            rows.append([slot, None if temp is None else round(temp, 2), round(target, 1), int(heating), int(bool(keep and keep[0]))])
             added = True
         return added
 

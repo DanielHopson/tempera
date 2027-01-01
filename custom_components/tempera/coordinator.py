@@ -559,7 +559,8 @@ class TemperaCoordinator(CareMixin, LearningMixin):
 
         async def learning() -> None:
             self._observe_learning(now, outdoor, rooms)
-            self.history.add(now, outdoor, {rid: (rooms[rid][1].current_temp, d.setpoint, d.demand)
+            self.history.add(now, outdoor, {rid: (rooms[rid][1].current_temp, d.setpoint, d.demand,
+                                                  d.reason == "trickle")
                                             for rid, d in self.decisions.items()})
             self._suggest(now)
             await self._auto_apply(now)
@@ -809,7 +810,8 @@ class TemperaCoordinator(CareMixin, LearningMixin):
             "actual": [[r[0], r[1]] for r in rows if r[1] is not None],
             "target": [[r[0], r[2]] for r in rows],
             "outdoor": self.history.outdoor(day),
-            "heating": spans([(r[0], bool(r[3])) for r in rows], rows[-1][0] + 5) if rows else [],
+            "heating": spans([(r[0], bool(r[3]) and not any(r[4:])) for r in rows], rows[-1][0] + 5) if rows else [],
+            "keep_warm": spans([(r[0], bool(r[3]) and any(r[4:])) for r in rows], rows[-1][0] + 5) if rows else [],
             "predicted": [],
             "predicted_outdoor": [],
             "predicted_heating": [],

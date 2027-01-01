@@ -456,8 +456,10 @@ export function dayGraph(day, { width = 346, height = 70, axes = false, cursor =
     return d;
   };
   const plan = (day.plan || []).map((r, i) => (i ? `H${x(r[0])}V${y(r[1])}` : `M${x(r[0])} ${y(r[1])}`)).join("") + (day.plan?.length ? `H${x(1440)}` : "");
-  const shade = [...(day.heating || []), ...(day.predicted_heating || [])]
+  const blocks = (...lists) => lists.flatMap((l) => l || [])
     .map(([a, b]) => `M${x(a)} ${top}H${x(b)}V${bottom}H${x(a)}z`).join("");
+  const shade = blocks(day.heating, day.predicted_heating);
+  const keep = blocks(day.keep_warm);
   const path = (d, colour, w, dash) => (d ? `<path d="${d}" fill="none" stroke="${colour}" stroke-width="${w}"${dash ? ` stroke-dasharray="${dash}"` : ""}/>` : "");
   let grid = "";
   if (axes) {
@@ -466,7 +468,7 @@ export function dayGraph(day, { width = 346, height = 70, axes = false, cursor =
   }
   const at = cursor ?? day.now_min;
   return `<svg class="graph" viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${esc(label || "Planned, room and outside temperatures")}">
-    ${shade ? `<path d="${shade}" class="heat"/>` : ""}${grid}
+    ${shade ? `<path d="${shade}" class="heat"/>` : ""}${keep ? `<path d="${keep}" class="keepwarm"/>` : ""}${grid}
     ${path(line(day.outdoor), "var(--tp-out)", 1.5)}${path(line(day.predicted_outdoor), "var(--tp-out)", 1.5, "4 3")}
     ${path(plan, "var(--tp-plan)", 2)}${path(line(day.actual), "var(--tp-room)", 2.2)}${path(line(day.predicted), "var(--tp-room)", 2.2, "5 4")}
     ${at == null ? "" : `<path d="M${x(at)} ${top}V${bottom}" class="now"/>`}</svg>`;
@@ -477,7 +479,7 @@ export function dayGraph(day, { width = 346, height = 70, axes = false, cursor =
 export const STYLE = `
   :host { display:block; min-height:100vh; background:var(--primary-background-color); color:var(--primary-text-color);
           font-family:var(--paper-font-body1_-_font-family, Roboto, sans-serif);
-          --tp-plan:#d9480f; --tp-room:var(--primary-color, #0b57d0); --tp-out:#8a9099; }
+          --tp-plan:#d9480f; --tp-room:var(--primary-color, #0b57d0); --tp-out:#8a9099; --tp-keep:#ab47bc; }
   * { box-sizing:border-box; }
   header { display:flex; align-items:center; gap:12px; padding:8px 12px; min-height:56px; background:var(--app-header-background-color, var(--primary-color));
            color:var(--app-header-text-color, #fff); position:sticky; top:0; z-index:5; }
@@ -523,7 +525,8 @@ export const STYLE = `
   svg.graph { display:block; }
   svg.graph text { font-size:11px; fill:var(--secondary-text-color); }
   svg.graph .grid { stroke:var(--divider-color); stroke-width:1; fill:none; }
-  svg.graph .heat { fill:var(--tp-plan); opacity:.14; }
+  svg.graph .heat { fill:var(--tp-plan); opacity:.22; }
+  svg.graph .keepwarm { fill:var(--tp-keep); opacity:.38; }
   svg.graph .now { stroke:var(--primary-text-color); stroke-width:1; }
   .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--secondary-text-color); }
   .legend i { display:inline-block; width:14px; height:3px; vertical-align:middle; margin-right:4px; }
@@ -754,7 +757,7 @@ const HELP = {
   home: [
     "\u2212 and + hold a temperature until the next scheduled change. Tap a room's name for Advance, Boost, its times, learning and settings.",
     "The mode buttons change the whole house. One mode is on at a time, and Schedule is your normal week.",
-    "On the graphs: orange is the target, blue is the room (dashed is predicted), grey is outside, and shading shows heating.",
+    "On the graphs: orange is the target, blue is the room (dashed is predicted), grey is outside, and shading shows heating: orange for normal heating, purple for keep warm.",
   ],
   room: [
     "Now: change the temperature for a while. Times: this room's own schedule. Learning: how fast it warms. Settings: devices, presence and who can change it.",
