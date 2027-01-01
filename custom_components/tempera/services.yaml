@@ -131,3 +131,28 @@ pause_heating:
 resume_heating:
   name: Turn heating back on
   description: End a "heating off for a while" now.
+correct_boiler_run:
+  name: Correct boiler run time
+  description: Add or take away recorded boiler minutes for one day, for example after an outage.
+  fields:
+    date:
+      name: Day
+      required: true
+      selector:
+        date:
+    actual_minutes:
+      name: Boiler switch minutes
+      description: Minutes to add (or take away, if negative) from the real switch's run time.
+      selector:
+        number:
+          min: -1440
+          max: 1440
+          mode: box
+    would_minutes:
+      name: Tempera minutes
+      description: The same for Tempera's own run time, which the oil estimate uses.
+      selector:
+        number:
+          min: -1440
+          max: 1440
+          mode: box

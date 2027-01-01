@@ -12,7 +12,7 @@ from typing import Any
 BOILER = {
     "activation_threshold": (1, 100), "start_delay_s": (0, 3600), "min_run_min": (0, 240),
     "min_gap_min": (0, 240), "keep_alive_s": (30, 86400), "heartbeat_timeout_s": (120, 86400),
-    "min_valve_pct": (0, 100), "short_run_min": (0, 240),
+    "min_valve_pct": (0, 100), "short_run_min": (0, 240), "offline_cutoff_min": (0, 240),
 }
 DRIVER = {
     "resend_seconds": (0, 86400), "setpoint_tolerance": (0, 5), "exercise_days": (0, 365),

@@ -22,13 +22,22 @@ class ActualBoilerTracker:
             return {}
         return {"on_since": self.on_since.isoformat(), "unknown_start": self.unknown_start, "saved": now.isoformat()}
 
-    def restore(self, raw: dict, now: datetime) -> None:
+    def restore(self, raw: dict, now: datetime, max_gap: timedelta = MAX_GAP) -> None:
         """Carry a run that was on across a restart, unless the break was too long to assume it stayed on."""
-        if not raw.get("on_since") or now - datetime.fromisoformat(raw["saved"]) > MAX_GAP:
+        if not raw.get("on_since") or now - datetime.fromisoformat(raw["saved"]) > max_gap:
             return
         self.on_since = datetime.fromisoformat(raw["on_since"])
         self.unknown_start = bool(raw.get("unknown_start", False))
         self.seen_first = True
+
+    def end_after_outage(self, raw: dict, end: datetime) -> list[Event]:
+        """Close a saved run that stopped, unseen, at `end`."""
+        if not raw.get("on_since"):
+            return []
+        self.seen_first = True
+        self.on_since = datetime.fromisoformat(raw["on_since"])
+        self.unknown_start = bool(raw.get("unknown_start", False))
+        return self.observe(max(end, self.on_since), False)
 
     def observe(self, now: datetime, is_on: bool) -> list[Event]:
         """Call on every refresh with the real switch state. Emits events only on a change."""

@@ -12,9 +12,9 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
 from .const import DOMAIN
-from .engine.actual import ActualBoilerTracker, on_intervals
+from .engine.actual import ActualBoilerTracker, MAX_GAP, on_intervals
 from .engine.antibounce import analyse
-from .engine.boiler import BoilerState, DemandSource, EXTERNAL_START, counted_sources, tick
+from .engine.boiler import BoilerState, DemandSource, EXTERNAL_START, counted_sources, tick, end_after_outage
 from .engine.config_io import FullConfig, RoomBinding, config_from_dict, config_to_dict, ranges_to_dict
 from .engine.driver import TrvDriverState, TrvLive, apply_calls, plan_trv
 from .engine.events import EventLog
@@ -136,6 +136,9 @@ class TemperaCoordinator(CareMixin, LearningMixin):
         self._would_signature: dict[str, str] = {}
         self._actual = ActualBoilerTracker(short_run_min=self.config.boiler.short_run_min)
         self._actual_saved = runtime.get("actual", {})  # restored on the first refresh, when the time is known
+        self._alive = dict(getattr(storage, "alive", {}) or {})
+        self._restarted = True  # until the first refresh has dealt with any break
+        self._max_gap = MAX_GAP
         self.rollups.heated_to.update(runtime.get("heated_to", {}))
         self._listeners: list[Callable[[], None]] = []
         self._unsub: list[Callable[[], None]] = []
@@ -501,12 +504,14 @@ class TemperaCoordinator(CareMixin, LearningMixin):
                 confirmed = self._confirmed_valve(b, cfg.rooms[rid][0].min_open_trvs)
                 valve = confirmed if confirmed is not None else 0.0
             sources.append(DemandSource(rid, d.demand, valve if b.trvs else None, d.valve_pct))
+        if self._restarted:
+            new_events.extend(self._after_break(now))
         real_on = self._state(cfg.boiler.switch_entity)
         real_is_on = real_on is not None and real_on.state == "on"
         self.actual_boiler_on = real_is_on if real_on is not None and real_on.state not in UNAVAILABLE else None
         if self.actual_boiler_on is not None:
             if self._actual_saved:
-                self._actual.restore(self._actual_saved, now)
+                self._actual.restore(self._actual_saved, now, self._max_gap)
                 self._actual_saved = {}
             new_events.extend(self._actual.observe(now, self.actual_boiler_on))
         self._check_switch(now)
@@ -525,6 +530,8 @@ class TemperaCoordinator(CareMixin, LearningMixin):
         new_events.extend(self._check_health(now, rooms))
         for e in new_events:
             self._log(e)
+
+        await self._mark_alive(now)
 
         if res.command:
             await self._boiler_command(res.command, res.keep_alive, now)
@@ -1019,6 +1026,36 @@ class TemperaCoordinator(CareMixin, LearningMixin):
             self.last_suggestion = adj.message
             self._log(Event(now, EventKind.DECISION, f"Anti-bounce suggests: {adj.message}", None if adj.target == "boiler" else adj.target, "antibounce", {}))
 
+    def _after_break(self, now) -> list[Event]:
+        """Once, after a start: if the break was longer than the relay's cut-off, end the runs that were on
+        at the cut-off rather than counting the whole break, or losing what was seen before it."""
+        self._restarted = False
+        saved = self._actual_saved
+        stamps = [datetime.fromisoformat(v) for v in (self._alive.get("at"), saved.get("saved")) if v]
+        if self.boiler_state.last_tick:
+            stamps.append(self.boiler_state.last_tick)
+        if not stamps:
+            return []
+        seen = max(stamps)
+        cutoff = timedelta(minutes=self.config.boiler.offline_cutoff_min)
+        self._max_gap = cutoff or MAX_GAP
+        if saved:
+            self._actual_saved = saved = {**saved, "saved": seen.isoformat()}
+        if now - seen <= self._max_gap:
+            return []
+        end = seen + cutoff
+        self._actual_saved = {}
+        self.boiler_state, would = end_after_outage(self.config.boiler, self.boiler_state, end)
+        return [*self._actual.end_after_outage(saved, end), *would]
+
+    async def _mark_alive(self, now) -> None:
+        save = getattr(self.storage, "async_save_alive", None)
+        if save and (self.boiler_state.on or self.actual_boiler_on):
+            try:
+                await save({"at": now.isoformat()})
+            except Exception:  # only a record: never stop the heating for it
+                _LOGGER.exception("Tempera could not note that it is running")
+
     async def _save(self, force: bool = False) -> None:
         now = self._now()
         if not force and (not self._dirty or (self._last_save and now - self._last_save < SAVE_EVERY)):
@@ -1072,6 +1109,20 @@ class TemperaCoordinator(CareMixin, LearningMixin):
         if day is None or lph is None:
             return None
         return round(estimate_litres(day.boiler_run_minutes, lph), 2)
+
+    async def async_correct_boiler_run(self, day: date, actual_minutes: float = 0.0, would_minutes: float = 0.0) -> None:
+        """Add or take away run time on a recorded day, for figures known to be wrong (an outage)."""
+        row = self.rollups.days.get(day)
+        if row is None:
+            raise ValueError(f"nothing is recorded for {day.isoformat()}")
+        row.actual_boiler_run_minutes = max(0.0, row.actual_boiler_run_minutes + actual_minutes)
+        row.boiler_run_minutes = max(0.0, row.boiler_run_minutes + would_minutes)
+        self._log(Event(self._now(), EventKind.DECISION,
+                        f"Boiler run time for {day.isoformat()} corrected by hand: actual {actual_minutes:+.0f} min, "
+                        f"Tempera's own {would_minutes:+.0f} min", None, "correction",
+                        {"day": day.isoformat(), "actual_minutes": actual_minutes, "would_minutes": would_minutes}))
+        await self._save(force=True)
+        self._notify()
 
     # ------------------------------------------------------------ panel read model and actions
 

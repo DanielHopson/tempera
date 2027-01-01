@@ -55,6 +55,7 @@ async def async_unload_entry(hass: "HomeAssistant", entry: "ConfigEntry") -> boo
         hass.services.async_remove(DOMAIN, "set_house_mode")
         hass.services.async_remove(DOMAIN, "pause_heating")
         hass.services.async_remove(DOMAIN, "resume_heating")
+        hass.services.async_remove(DOMAIN, "correct_boiler_run")
         hass.services.async_remove(DOMAIN, "discover")
         hass.services.async_remove(DOMAIN, "import_config")
         hass.services.async_remove(DOMAIN, "get_config")
@@ -153,6 +154,20 @@ def _register_services(hass: "HomeAssistant", entry: "ConfigEntry") -> None:
         hass, DOMAIN, "pause_heating", _pause,
         schema=vol.Schema({vol.Optional("minutes"): amount, vol.Optional("hours"): amount, vol.Optional("days"): amount}))
     async_register_admin_service(hass, DOMAIN, "resume_heating", _resume, schema=vol.Schema({}))
+
+    async def _correct(call: "ServiceCall") -> None:
+        try:
+            await api.get_coordinator(hass).async_correct_boiler_run(
+                call.data["date"], call.data["actual_minutes"], call.data["would_minutes"])
+        except ValueError as err:
+            raise HomeAssistantError(f"Tempera: {err}") from err
+
+    minutes = vol.All(vol.Coerce(float), vol.Range(min=-1440, max=1440))
+    async_register_admin_service(hass, DOMAIN, "correct_boiler_run", _correct, schema=vol.Schema({
+        vol.Required("date"): cv.date,
+        vol.Optional("actual_minutes", default=0.0): minutes,
+        vol.Optional("would_minutes", default=0.0): minutes,
+    }))
     async_register_admin_service(
         hass, DOMAIN, "set_house_mode", _house,
         schema=vol.Schema({vol.Required("mode"): cv.string, vol.Optional("until"): cv.datetime,

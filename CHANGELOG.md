@@ -3,6 +3,16 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.17.0 - 1 January 2027
+
+Boiler run time is right after Home Assistant has been down.
+
+- New Setup field under **Boiler**: **Relay turns itself off after**. Set it to your relay's cut-off in minutes.
+  After an outage, a run that was on now counts up to that point, instead of the time before the outage being lost
+  or the whole outage being counted as heating.
+- Leave it at 0 if your relay has no cut-off: the run then counts up to the last time Tempera was running.
+- New action **Correct boiler run time** (`tempera.correct_boiler_run`) to put a day's figures right by hand.
+
 ## 0.16.0 - 31 December 2026
 
 Lock the heating for when you do not want it changed, and some things made simpler.

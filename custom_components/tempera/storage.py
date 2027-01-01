@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .const import (
+    STORAGE_KEY_ALIVE,
     DEFAULT_EVENT_RETENTION_DAYS,
     DEFAULT_IGNORE_PLATFORMS,
     STORAGE_KEY_CONFIG,
@@ -46,6 +47,9 @@ class TemperaStorage:
         self.history = History()
         self._learning_store = Store(hass, STORAGE_VERSION, STORAGE_KEY_LEARNING)
         self.learning: dict[str, Any] = {}
+        # when Tempera was last running with the boiler on, kept apart so it is cheap to write often
+        self._alive_store = Store(hass, STORAGE_VERSION, STORAGE_KEY_ALIVE)
+        self.alive: dict[str, Any] = {}
 
     async def async_load(self) -> None:
         stored = await self._config_store.async_load()
@@ -59,6 +63,7 @@ class TemperaStorage:
         if raw_rollups:
             self.rollups = Rollups.from_dict(raw_rollups)
         self.learning = await self._learning_store.async_load() or {}
+        self.alive = await self._alive_store.async_load() or {}
         raw_history = await self._history_store.async_load()
         if raw_history:
             self.history = History.from_dict(raw_history)
@@ -77,3 +82,7 @@ class TemperaStorage:
 
     async def async_save_history(self) -> None:
         await self._history_store.async_save(self.history.to_dict())
+
+    async def async_save_alive(self, data: dict[str, Any]) -> None:
+        self.alive = data
+        await self._alive_store.async_save(data)

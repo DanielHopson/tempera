@@ -23,6 +23,8 @@ class BoilerConfig:
     heartbeat_timeout_s: float = 600.0
     min_valve_pct: float = 80.0  # a room counts only once a valve reports at least this far open
     short_run_min: float = 10.0  # a run shorter than this is a short cycle
+    # the boiler's relay turns itself off after this long without Home Assistant; 0: it has no such cut-off
+    offline_cutoff_min: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -172,3 +174,20 @@ def tick(
 def heartbeat_expired(cfg: BoilerConfig, state: BoilerState, now: datetime) -> bool:
     """True if the engine has stopped ticking while the boiler is on: the glue should switch it off."""
     return bool(state.on and state.last_tick and (now - state.last_tick).total_seconds() > cfg.heartbeat_timeout_s)
+
+
+def end_after_outage(
+    cfg: BoilerConfig, state: BoilerState, end: datetime,
+) -> tuple[BoilerState, tuple[Event, ...]]:
+    """Close a run that was on when Tempera stopped being able to see it, at the time it ended."""
+    if not state.on or state.on_since is None:
+        return state, ()
+    unknown = state.on_sources == (EXTERNAL_START,)
+    run_min = 0.0 if unknown else max(0.0, (end - state.on_since).total_seconds() / 60.0)
+    short = (not unknown) and run_min < cfg.short_run_min
+    event = Event(end, EventKind.BOILER_OFF,
+                  f"Boiler taken as stopped after {run_min:.0f} min: Home Assistant was not running", None, "outage",
+                  {"run_minutes": round(run_min, 2), "short": short, "unknown_start": unknown,
+                   "sources": list(state.on_sources)})
+    return replace(state, on=False, on_since=None, off_since=end, pending_since=None, last_command_at=None,
+                   on_sources=()), (event,)
