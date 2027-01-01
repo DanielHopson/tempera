@@ -120,6 +120,7 @@ def check_room(
     ref_temp, ref_at = state.ref_temp, state.ref_at
     if ref_temp is None or ref_at is None:
         ref_temp, ref_at = temp, now
+    ref_temp = min(ref_temp, temp)  # rise is measured from the coldest reading
     state = replace(state, calling_since=calling_since, ref_temp=ref_temp, ref_at=ref_at)
 
     if (now - ref_at).total_seconds() / 60.0 >= cfg.rise_window_min:

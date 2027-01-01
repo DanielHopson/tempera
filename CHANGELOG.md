@@ -3,6 +3,14 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.17.1 - 1 January 2027
+
+No more false "not warming" warnings after Home Assistant has been down.
+
+- After a break of more than 5 minutes, a room is not judged until its temperature changes, or an hour has passed.
+  Until then a sensor may still show the reading from before the break.
+- Warming is now measured from the coldest reading, so a room that cools first and then warms counts as warming.
+
 ## 0.17.0 - 1 January 2027
 
 Boiler run time is right after Home Assistant has been down.

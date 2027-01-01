@@ -1,8 +1,8 @@
 /* - tempera-rooms-card : the whole house built from your floors, groups and rooms. Nothing to set up.
  * Plain ES module, no build step. What may be changed is enforced by the backend; this file only draws.
  */
-import { TemperaHouseCard, STYLE, advanceLabel, cap, clock, deg, define, esc, nextChange } from "./tempera-cards.js?v=0.17.0";
-import { headed, pauseControl, typeColour } from "./tempera-lib.js?v=0.17.0";
+import { TemperaHouseCard, STYLE, advanceLabel, cap, clock, deg, define, esc, nextChange } from "./tempera-cards.js?v=0.17.1";
+import { headed, pauseControl, typeColour } from "./tempera-lib.js?v=0.17.1";
 
 const ICON = {
   comfort: "M7 10V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3M3 12a2 2 0 0 1 4 0v2h10v-2a2 2 0 0 1 4 0v5H3zM5 17v2M19 17v2",

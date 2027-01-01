@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from .storage import TemperaStorage
 
 _LOGGER = logging.getLogger(__name__)
+UNCHANGED_TRUST_S = 3600  # an unchanged reading is believed this long after a start
 STARTUP_GRACE_S = 300  # missing temperatures are not reported as a fault this long after a start
 REFRESH_SECONDS = 60
 OUTDOOR_WAIT_S = 300  # after a start, how long to wait for an outdoor temperature before assuming one
@@ -138,6 +139,9 @@ class TemperaCoordinator(CareMixin, LearningMixin):
         self._actual_saved = runtime.get("actual", {})  # restored on the first refresh, when the time is known
         self._alive = dict(getattr(storage, "alive", {}) or {})
         self._restarted = True  # until the first refresh has dealt with any break
+        self._first_temps: dict[str, float] = {}  # each room's reading at start-up
+        self._fresh: set[str] = set()  # rooms whose reading can be judged
+        self._long_break = False  # started after being down long enough for readings to be out of date
         self._max_gap = MAX_GAP
         self.rollups.heated_to.update(runtime.get("heated_to", {}))
         self._listeners: list[Callable[[], None]] = []
@@ -459,6 +463,8 @@ class TemperaCoordinator(CareMixin, LearningMixin):
         self.decisions = decide_house(rooms, cfg.params, now) if rooms else {}
         new_events: list[Event] = []
         actual_valves: dict[str, float | None] = {}
+        if self._restarted:
+            self._forget_trends(now)
         for rid, d in list(self.decisions.items()):
             rcfg, b = cfg.rooms[rid]
             actual = self._actual_valve(b)
@@ -467,6 +473,8 @@ class TemperaCoordinator(CareMixin, LearningMixin):
             self.rollups.record_room_sample(now, rid, cur_temp, d.setpoint, d.demand)
             if rid in self._exercising:
                 pass  # the valve is meant to be open now
+            elif self.guard.allowed(rid) and not self._reading_is_fresh(rid, cur_temp, now):
+                pass  # not judged until the thermometer has reported since the start
             elif self.guard.allowed(rid):
                 # Only a room Tempera really drives can be judged: in Observe the house follows something else.
                 res_w = check_room(self.config.watchdog, self.watch.get(rid, RoomWatch()), now, rid, rcfg.name,
@@ -901,7 +909,8 @@ class TemperaCoordinator(CareMixin, LearningMixin):
                 target = st.attributes.get("temperature") if ok else None
                 trvs.append(TrvReading(t.climate_id, ok, self._num(t.opening_number),
                                        target if isinstance(target, (int, float)) else None))
-            readings[rid] = RoomReading(rcfg.name, rooms[rid][1].current_temp, d.setpoint, tuple(trvs))
+            readings[rid] = RoomReading(rcfg.name, rooms[rid][1].current_temp, d.setpoint, tuple(trvs),
+                                        self._reading_is_fresh(rid, rooms[rid][1].current_temp, now))
         self.health, events = check_house(self.config.health, self.health, now, readings, self.actual_boiler_on)
         return events
 
@@ -1025,6 +1034,28 @@ class TemperaCoordinator(CareMixin, LearningMixin):
         if adj and adj.message != self.last_suggestion:
             self.last_suggestion = adj.message
             self._log(Event(now, EventKind.DECISION, f"Anti-bounce suggests: {adj.message}", None if adj.target == "boiler" else adj.target, "antibounce", {}))
+
+    def _reading_is_fresh(self, rid: str, temp: float | None, now) -> bool:
+        """After an outage, sensors show their old values until they next report, which for some is only
+        when the temperature changes. Judge a room once its reading moves, or after an hour."""
+        if not self._long_break or rid in self._fresh:
+            return True
+        if temp is None:
+            return False
+        first = self._first_temps.setdefault(rid, temp)
+        if temp == first and (now - self._started_at).total_seconds() < UNCHANGED_TRUST_S:
+            return False
+        self._fresh.add(rid)
+        return True
+
+    def _forget_trends(self, now) -> None:
+        """After a long break the temperatures being compared against are out of date."""
+        last = self.health.last
+        if last is None or (now - last).total_seconds() / 60.0 <= self.config.health.max_gap_minutes:
+            return
+        self._long_break = True
+        self.watch = {rid: replace(w, calling_since=None, ref_temp=None, ref_at=None, flat=False,
+                                   stalled=False, no_rise_logged=False) for rid, w in self.watch.items()}
 
     def _after_break(self, now) -> list[Event]:
         """Once, after a start: if the break was longer than the relay's cut-off, end the runs that were on

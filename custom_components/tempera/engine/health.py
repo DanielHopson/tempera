@@ -85,6 +85,7 @@ class RoomReading:
     temp: float | None
     target: float  # Tempera's own target for the room
     trvs: tuple[TrvReading, ...]
+    fresh: bool = True  # False: the temperature may still be the one restored at start-up
 
 
 def check_house(cfg: HealthConfig, state: HealthState, now: datetime,
@@ -141,7 +142,14 @@ def check_house(cfg: HealthConfig, state: HealthState, now: datetime,
             if not holds:
                 continue
             key = f"{rid}|{kind}|"
+            if kind == "not_warming" and not room.fresh:
+                prev = old.get(key)
+                if prev is not None and (prev.raised or not restart):
+                    new[key] = prev
+                continue
             c = new[key] = running(key, None if kind == "passing" else room.temp)
+            if kind == "not_warming" and c.ref_temp is not None:
+                c.ref_temp = min(c.ref_temp, room.temp)  # rise is measured from the coldest reading
             if c.ref_temp is None:  # waiting for the heat left in the radiator to be used up
                 if mins(c.since) >= cfg.settle_minutes:
                     c.since, c.ref_temp, c.boiler_minutes = now, room.temp, 0.0

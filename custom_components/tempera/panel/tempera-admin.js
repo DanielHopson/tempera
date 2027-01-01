@@ -1,7 +1,7 @@
 /* Schedule, Modes, Insights, Setup and the admin tabs of a room.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.17.0";
+import { Base } from "./tempera-base.js?v=0.17.1";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, asWeek, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
@@ -9,9 +9,9 @@ import {
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
   ROOM_TABS, groupEvents, helpPanel, houseMessage, HOUSE_ACTIONS, keepState, menuRow, subTabs, tip,
-} from "./tempera-lib.js?v=0.17.0";
-import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.17.0";
-import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.17.0";
+} from "./tempera-lib.js?v=0.17.1";
+import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.17.1";
+import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.17.1";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
