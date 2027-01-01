@@ -3,6 +3,16 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.17.2 - 1 January 2027
+
+Keep-warm only runs while another room needs heat.
+
+- **Keep warm while other rooms heat** now waits for another room to be calling for heat, and stops when it stops.
+  Before, another room only had to be in a heating time, even if it was already warm, so keep-warm could run the
+  boiler on its own.
+- "trickle" is now called **keep warm** on screen.
+- The help (the **?** button) on a room and on **Setup → Advanced** explains how keep-warm works.
+
 ## 0.17.1 - 1 January 2027
 
 No more false "not warming" warnings after Home Assistant has been down.

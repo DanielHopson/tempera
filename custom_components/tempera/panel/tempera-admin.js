@@ -1,17 +1,17 @@
 /* Schedule, Modes, Insights, Setup and the admin tabs of a room.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.17.1";
+import { Base } from "./tempera-base.js?v=0.17.2";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, asWeek, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
   matchEntities, modeContext, modeNames, moveRange, nearestType, newModeError, niceDay, normalise, ownValues, parseList,
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
-  ROOM_TABS, groupEvents, helpPanel, houseMessage, HOUSE_ACTIONS, keepState, menuRow, subTabs, tip,
-} from "./tempera-lib.js?v=0.17.1";
-import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.17.1";
-import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.17.1";
+  ROOM_TABS, groupEvents, helpPanel, typeLabel, houseMessage, HOUSE_ACTIONS, keepState, menuRow, subTabs, tip,
+} from "./tempera-lib.js?v=0.17.2";
+import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.17.2";
+import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.17.2";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
@@ -1097,7 +1097,7 @@ export class TemperaAdminPanel extends Base {
       ${modeNames(this.cfg).map((m) => `<tr><td>${esc(m)}</td>${CONTEXTS.map((c) => `<td><input ${attrs(`temp_overrides.${m}.${c}`)} step="0.5" value="${values.temp_overrides?.[m]?.[c] ?? ""}" placeholder="${house[m]?.[c] ?? ""}"></td>`).join("")}</tr>`).join("")}</table>
       ${scope.target.temp_overrides !== undefined ? `<button class="link" data-action="usedefault" data-scope="${esc(scope.key)}" data-key="temp_overrides">Use the defaults</button>` : ""}`;
     const limits = `<span class="muted">Valve % limits while open. Blank: none.</span><table><tr><th>Mode</th><th>Min %</th><th>Max %</th></tr>
-      ${[...modeNames(this.cfg), "trickle", "setpoint"].map((m) => `<tr><td>${m}</td>${[0, 1].map((n) => `<td><input ${attrs(`valve_limits.${m}.${n}`)} min="0" max="100" value="${values.valve_limits?.[m]?.[n] ?? ""}"></td>`).join("")}</tr>`).join("")}</table>`;
+      ${[...modeNames(this.cfg), "trickle", "setpoint"].map((m) => `<tr><td>${typeLabel(m)}</td>${[0, 1].map((n) => `<td><input ${attrs(`valve_limits.${m}.${n}`)} min="0" max="100" value="${values.valve_limits?.[m]?.[n] ?? ""}"></td>`).join("")}</tr>`).join("")}</table>`;
     const shares = (c) => scope.kind !== "group" || scope.group.share.includes(c);
     return `${sections}${shares("temperatures") ? this._details("overrides", "Different temperatures here", overrides) : ""}
       ${shares("heating") ? this._details("limits", "Valve limits by type", limits) : ""}`;

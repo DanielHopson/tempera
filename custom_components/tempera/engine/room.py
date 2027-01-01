@@ -786,7 +786,7 @@ def decide(
     inp: RoomInputs,
     state: RoomState,
     now: datetime,
-    others_wanted: bool,
+    others_calling: bool,
     wanted: Wanted | None = None,
 ) -> Decision:
     cfg = with_long_absence(cfg, inp)
@@ -826,7 +826,7 @@ def decide(
     trickle = False
     if cfg.trickle_enabled and not paused and not manual and not state.off and not w.wanted and not w.window_on and w.presence_ok and w.cold_ok:
         lead_mins = w.step.rise_mins
-        if inp.context is not Context.HOLIDAY and others_wanted and lead_mins <= hub.trickle_lead_minutes:
+        if inp.context is not Context.HOLIDAY and others_calling and lead_mins <= hub.trickle_lead_minutes:
             if cur is not None and (
                 cur < hub.trickle_target or (state.trickle_on and cur < hub.trickle_target + hub.trickle_hysteresis)
             ):
@@ -860,7 +860,7 @@ def decide(
         msg = f"{cfg.name}: holiday, eco"
     elif trickle:
         mode, code = RoomMode.TRICKLE, "trickle"
-        msg = f"{cfg.name}: trickle to {_fmt(hub.trickle_target)}, another room is heating and this one warms up soon"
+        msg = f"{cfg.name}: keeping warm at {_fmt(hub.trickle_target)}°C, another room is calling for heat and this one warms up soon"
     else:
         mode, code = w.step.mode, w.step.code
         step_setpoint = w.step.effective
@@ -986,7 +986,7 @@ def decide_house(
     hub: HubParams,
     now: datetime,
 ) -> dict[str, Decision]:
-    """Two passes: work out who wants heat, then decide each room (trickle depends on the others)."""
+    """Decide each room, then again for keep-warm (trickle), which depends on who else is calling for heat."""
     rooms = {rid: (cfg, inp, debounce_presence(cfg, inp, st, now)) for rid, (cfg, inp, st) in rooms.items()}
     first = {rid: evaluate_wanted(cfg, hub, inp, st, now) for rid, (cfg, inp, st) in rooms.items()}
     window = hub.team_window_minutes
@@ -1001,11 +1001,10 @@ def decide_house(
                 st = replace(st, preheat_latched=True)
                 rooms[rid] = (cfg, inp, st)
                 first[rid] = evaluate_wanted(cfg, hub, inp, st, now)
-    out: dict[str, Decision] = {}
+    out = {rid: decide(cfg, hub, inp, st, now, False, first[rid]) for rid, (cfg, inp, st) in rooms.items()}
+    # Only rooms calling in their own right count, so keep-warm rooms cannot keep each other or the boiler going.
+    calling = {rid for rid, d in out.items() if d.demand}
     for rid, (cfg, inp, st) in rooms.items():
-        others = any(
-            w.wanted or (rooms[other][2].override_until is not None and now < rooms[other][2].override_until)
-            for other, w in first.items() if other != rid
-        )
-        out[rid] = decide(cfg, hub, inp, st, now, others, first[rid])
+        if calling - {rid}:
+            out[rid] = decide(cfg, hub, inp, st, now, True, first[rid])
     return out

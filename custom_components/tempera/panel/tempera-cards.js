@@ -4,7 +4,7 @@
  * What may be changed, and within which limits, is enforced by the backend; this file only draws.
  */
 
-import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour } from "./tempera-lib.js?v=0.17.1";
+import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour, typeLabel } from "./tempera-lib.js?v=0.17.2";
 
 export const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -255,7 +255,7 @@ export class TemperaOverviewCard extends HTMLElement {
     const tag = opens ? "button" : "div";
     return `<div class="room">
       <${tag} class="head" data-action="toggle" data-room="${esc(r.id)}" ${opens ? `aria-expanded="${open}"` : ""}>
-        <span class="name">${esc(r.name)}<span class="chip" style="background:${typeColour(r.mode === "setpoint" ? r.level || "setpoint" : r.mode)}">${esc(r.mode === "setpoint" ? r.level || "set" : r.mode || "–")}</span></span>
+        <span class="name">${esc(r.name)}<span class="chip" style="background:${typeColour(r.mode === "setpoint" ? r.level || "setpoint" : r.mode)}">${esc(r.mode === "setpoint" ? r.level || "set" : typeLabel(r.mode) || "–")}</span></span>
         <span class="temp">${deg(r.current)}<small>→ ${deg(r.setpoint)}</small></span>
         <span class="sub">${r.demand ? `<span class="flame">Heating</span> · ` : ""}${esc(until)}</span>
         ${r.source ? `<span class="sub">Temperature ${esc(r.source)}</span>` : ""}

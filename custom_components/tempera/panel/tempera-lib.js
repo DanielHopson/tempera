@@ -758,6 +758,7 @@ const HELP = {
   ],
   room: [
     "Now: change the temperature for a while. Times: this room's own schedule. Learning: how fast it warms. Settings: devices, presence and who can change it.",
+    "Keep warm: while one room is calling for heat, another can take some too, so it has a head start. It warms to the keep-warm temperature, and only when its own next warm-up is due soon.",
     "Advance starts the next scheduled setting early. Boost is a short burst of heat. Skip tomorrow leaves tomorrow at the rest-of-day temperature.",
   ],
   schedules: [
@@ -807,8 +808,14 @@ const HELP = {
   advanced: [
     "Most people never need these. Each has a sensible built-in value.",
     "These apply to every room that does not have its own.",
+    "Keep warm starts only when another room is calling for heat, and stops when no other room is. A room being in its heating time is not enough if it is already warm, and keep-warm rooms do not count for each other.",
+    "It also needs the room to be below the keep-warm temperature, with its next rise due within the minutes set here. It is skipped if nobody is there, a window is open, the heating is off, it is a holiday, or you have set the room by hand.",
+    "Valves open as they do for normal heating, unless you set limits for keep warm under a room's valve limits. Turn it off for one room with \u201cKeep warm while other rooms heat\u201d.",
   ],
 };
+
+/** What a temperature type is called on screen. */
+export const typeLabel = (t) => (t === "trickle" ? "keep warm" : t);
 
 /** The help for a page, shown when the ? in the title bar is on. */
 export function helpPanel(page, on) {
