@@ -144,6 +144,7 @@ class TemperaCoordinator(CareMixin, LearningMixin):
         self._long_break = False  # started after being down long enough for readings to be out of date
         self._max_gap = MAX_GAP
         self.rollups.heated_to.update(runtime.get("heated_to", {}))
+        self.rollups.keep_pending.update(runtime.get("keep_pending", {}))
         self._listeners: list[Callable[[], None]] = []
         self._unsub: list[Callable[[], None]] = []
         self._last_save = None
@@ -470,7 +471,7 @@ class TemperaCoordinator(CareMixin, LearningMixin):
             actual = self._actual_valve(b)
             actual_valves[rid] = actual
             cur_temp = rooms[rid][1].current_temp
-            self.rollups.record_room_sample(now, rid, cur_temp, d.setpoint, d.demand)
+            self.rollups.record_room_sample(now, rid, cur_temp, d.setpoint, d.demand, d.reason == "trickle")
             if rid in self._exercising:
                 pass  # the valve is meant to be open now
             elif self.guard.allowed(rid) and not self._reading_is_fresh(rid, cur_temp, now):
@@ -523,6 +524,11 @@ class TemperaCoordinator(CareMixin, LearningMixin):
                 self._actual_saved = {}
             new_events.extend(self._actual.observe(now, self.actual_boiler_on))
         self._check_switch(now)
+        calling = [rid for rid, d in self.decisions.items() if d.demand]
+        self.rollups.record_boiler_sample(now, bool(
+            hub_active and self.actual_boiler_on and calling
+            and all(cfg.rooms[r][1].mode == "active" and self.decisions[r].reason == "trickle" for r in calling)
+            and all(not s.active or s.source_id in calling for s in sources)))
 
         res = tick(cfg.boiler, self.boiler_state, now, sources, actual_on=self.actual_boiler_on if hub_active else None)
         self.boiler_state = res.state
@@ -1106,6 +1112,7 @@ class TemperaCoordinator(CareMixin, LearningMixin):
             "boiler_stall": self._boiler_stall,
             "actual": self._actual.to_dict(now),
             "heated_to": self.rollups.heated_to,
+            "keep_pending": self.rollups.keep_pending,
             **self._care_runtime(),
         }
         await self.storage.async_save_config()

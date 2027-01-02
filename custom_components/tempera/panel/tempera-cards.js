@@ -4,7 +4,7 @@
  * What may be changed, and within which limits, is enforced by the backend; this file only draws.
  */
 
-import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour, typeLabel } from "./tempera-lib.js?v=0.18.0";
+import { GROUP_BY, headed, HOUSE_ACTIONS, houseControl, houseMessage, keepState, typeColour, typeLabel } from "./tempera-lib.js?v=0.19.0";
 
 export const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

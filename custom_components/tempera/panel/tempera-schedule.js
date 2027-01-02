@@ -1,7 +1,7 @@
 /* The Schedule tab: every schedule in one place, and copying between them. */
 import { DAY_MODES, SHORT, WEEK, asWeek, clone, copyDay, copyTimes, daySegments, esc, fitsMode, groupOf, headed, hhmm,
-  inferDayMode, modeContext, modeSetting, typeColour, typeTemp, lowText } from "./tempera-lib.js?v=0.18.0";
-import { read, write } from "./tempera-modes.js?v=0.18.0";
+  inferDayMode, modeContext, modeSetting, typeColour, typeTemp, lowText } from "./tempera-lib.js?v=0.19.0";
+import { read, write } from "./tempera-modes.js?v=0.19.0";
 
 const DAY_NAMES = [...SHORT, "Bank hol"];
 const DAY_KEYS = [...WEEK, "bank_holiday"];

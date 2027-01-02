@@ -1,7 +1,7 @@
 /* Schedule, Modes, Insights, Setup and the admin tabs of a room.
  * Edits are made to a draft of the stored settings and only take effect on Save.
  */
-import { Base } from "./tempera-base.js?v=0.18.0";
+import { Base } from "./tempera-base.js?v=0.19.0";
 import {
   CONTEXTS, DAY_MODES, FOLLOW_OPTIONS, MODES, PERMS, SHORT, STYLE, addDays, addRange, asRepeat, asWeek, clone, effective, esc,
   everyoneCan, fitsMode, fmtDateTime, getPath, groupOf, hhmm, inferDayMode, inherited, joinGroup, leaveGroup,
@@ -9,9 +9,9 @@ import {
   regroup, repeatSummary, roomsUsing, same, scheduleTypes, setEveryone, setPath, setShare, sharedKeys, slugify,
   stayLabel, toList, toRows, typeColour, typeTemp, upcomingStays,
   ROOM_TABS, groupEvents, helpPanel, typeLabel, houseMessage, HOUSE_ACTIONS, keepState, menuRow, subTabs, tip,
-} from "./tempera-lib.js?v=0.18.0";
-import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.18.0";
-import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.18.0";
+} from "./tempera-lib.js?v=0.19.0";
+import { modeAction, modePage, modesPage, modeValue, write } from "./tempera-modes.js?v=0.19.0";
+import { backLabel, copyDayFold, copySheet, overviewPage, scheduleAction, splitModeKey, todayIndex } from "./tempera-schedule.js?v=0.19.0";
 
 const SHARE_LABEL = { times: "Times", temperatures: "Temperatures", presence: "Who is home", heating: "Heating behaviour" };
 const ZOOMS = [["Whole day", 0, 1440], ["Morning", 240, 720], ["Evening", 900, 1440]];
@@ -1382,12 +1382,17 @@ export class TemperaAdminPanel extends Base {
       <td class="num">${d.actual_boiler_starts}</td><td class="num">${Math.round(d.actual_boiler_run_minutes)}</td><td class="num">${lph ? ((d.actual_boiler_run_minutes / 60) * lph).toFixed(1) : "–"}</td></tr>`;
     const roomMin = {};
     for (const d of days) for (const [r, m] of Object.entries(d.room_demand_minutes || {})) roomMin[r] = (roomMin[r] || 0) + m;
+    const keepMin = {};
+    for (const d of days) for (const [r, m] of Object.entries(d.keep_warm_minutes || {})) keepMin[r] = (keepMin[r] || 0) + m;
+    const keepRun = days.reduce((t, d) => t + (d.keep_warm_boiler_minutes || 0), 0);
     const at = (id) => this.cfg.rooms.findIndex((r) => r.id === id); // same order as everywhere else
     const name = (id) => this.cfg.rooms.find((r) => r.id === id)?.name || id;
     return `<div class="card"><h2>Boiler, last ${days.length} days</h2>
       <span class="muted">"Would" is Tempera's own logic. "Actual" is the real boiler switch. Oil is estimated from actual run time${lph ? "" : " (set litres per hour under Setup, Boiler & sensors)"}.</span>
+      <div class="between"><span>Run only for keep warm</span><b>${Math.round(keepRun)} min${lph ? ` · ${((keepRun / 60) * lph).toFixed(1)} L` : ""}</b></div>
+      <span class="muted">Actual run time when every room asking for heat was on keep warm. Counted from version 0.19.0.</span>
       <div class="scroll"><table><tr><th>Date</th><th class="num">Would: starts</th><th class="num">min</th><th class="num">Actual: starts</th><th class="num">min</th><th class="num">L</th></tr>${days.map(row).join("")}</table></div></div>
-      <div class="card"><h2>Minutes each room asked for heat</h2><table>${Object.entries(roomMin).sort((a, b) => at(a[0]) - at(b[0])).map(([r, m]) => `<tr><td>${esc(name(r))}</td><td class="num">${Math.round(m)}</td></tr>`).join("") || `<tr><td class="muted">Nothing yet.</td></tr>`}</table></div>`;
+      <div class="card"><h2>Minutes each room asked for heat</h2><span class="muted">Keep warm is part of the total. It is counted from version 0.19.0, and added when the room stops asking for heat.</span><table>${Object.keys(roomMin).length ? `<tr><th>Room</th><th class="num">Total</th><th class="num">Keep warm</th></tr>` : ""}${Object.entries(roomMin).sort((a, b) => at(a[0]) - at(b[0])).map(([r, m]) => `<tr><td>${esc(name(r))}</td><td class="num">${Math.round(m)}</td><td class="num">${Math.round(keepMin[r] || 0)}</td></tr>`).join("") || `<tr><td class="muted">Nothing yet.</td></tr>`}</table></div>`;
   }
 
   _accessPage() {

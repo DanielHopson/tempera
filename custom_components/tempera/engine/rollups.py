@@ -9,6 +9,9 @@ from typing import Any
 from .models import Event, EventKind
 
 
+KEEP_GAP_MINUTES = 5.0  # the most counted between two looks, so that an outage is not counted
+
+
 @dataclass
 class DayRollup:
     boiler_starts: int = 0
@@ -16,6 +19,10 @@ class DayRollup:
     short_cycles: int = 0
     # room id -> minutes the room asked for heat
     room_demand_minutes: dict[str, float] = field(default_factory=dict)
+    # room id -> the part of those minutes that was keep warm
+    keep_warm_minutes: dict[str, float] = field(default_factory=dict)
+    # real boiler run time when every room asking for heat was on keep warm
+    keep_warm_boiler_minutes: float = 0.0
     # room id -> number of times it dropped demand early because residual heat would reach target
     early_stops: dict[str, int] = field(default_factory=dict)
     # Things worth checking by eye, counted per room: the numbers a person checks by hand after a change
@@ -38,6 +45,8 @@ class DayRollup:
             "boiler_run_minutes": round(self.boiler_run_minutes, 3),
             "short_cycles": self.short_cycles,
             "room_demand_minutes": {k: round(v, 3) for k, v in self.room_demand_minutes.items()},
+            "keep_warm_minutes": {k: round(v, 3) for k, v in self.keep_warm_minutes.items()},
+            "keep_warm_boiler_minutes": round(self.keep_warm_boiler_minutes, 3),
             "early_stops": dict(self.early_stops),
             "overshoot_max": {k: round(v, 2) for k, v in self.overshoot_max.items()},
             "solo_runs": dict(self.solo_runs),
@@ -58,6 +67,8 @@ class DayRollup:
             boiler_run_minutes=raw.get("boiler_run_minutes", 0.0),
             short_cycles=raw.get("short_cycles", 0),
             room_demand_minutes=dict(raw.get("room_demand_minutes", {})),
+            keep_warm_minutes=dict(raw.get("keep_warm_minutes", {})),
+            keep_warm_boiler_minutes=raw.get("keep_warm_boiler_minutes", 0.0),
             early_stops=dict(raw.get("early_stops", {})),
             overshoot_max=dict(raw.get("overshoot_max", {})),
             solo_runs=dict(raw.get("solo_runs", {})),
@@ -81,6 +92,10 @@ class Rollups:
     def __init__(self, days: dict[date, DayRollup] | None = None) -> None:
         self.days: dict[date, DayRollup] = days or {}
         self.heated_to: dict[str, float] = {}  # setpoint each room was last heated towards
+        # keep warm minutes of demand that has not stopped yet, and when each room was last seen on keep warm
+        self.keep_pending: dict[str, float] = {}
+        self._keep_seen: dict[str, datetime] = {}
+        self._keep_boiler_seen: datetime | None = None
 
     def _day(self, d: date) -> DayRollup:
         return self.days.setdefault(d, DayRollup())
@@ -116,16 +131,27 @@ class Rollups:
         elif event.kind is EventKind.DEMAND_STOP and event.room:
             minutes = float(event.data.get("demand_minutes", 0.0))
             day.room_demand_minutes[event.room] = day.room_demand_minutes.get(event.room, 0.0) + minutes
+            # booked with the demand it belongs to, so that it is never more than the total
+            kept = min(self.keep_pending.pop(event.room, 0.0), minutes)
+            if kept:
+                day.keep_warm_minutes[event.room] = day.keep_warm_minutes.get(event.room, 0.0) + kept
         elif event.kind is EventKind.EARLY_STOP and event.room:
             day.early_stops[event.room] = day.early_stops.get(event.room, 0) + 1
 
     def record_room_sample(
         self, now: datetime, room: str, temp: float | None, setpoint: float, heating: bool,
+        keep_warm: bool = False,
     ) -> None:
         """Track the worst overshoot of the day for a room (degrees above the setpoint it was heated to).
 
         A warm room whose setpoint drops (to eco, say) is cooling, not overshooting, so it stops counting
         until the room is heated again."""
+        seen = self._keep_seen.pop(room, None)
+        if seen is not None:
+            gap = min((now - seen).total_seconds() / 60.0, KEEP_GAP_MINUTES)
+            self.keep_pending[room] = self.keep_pending.get(room, 0.0) + max(0.0, gap)
+        if keep_warm and heating:
+            self._keep_seen[room] = now
         if heating:
             self.heated_to[room] = setpoint
         elif setpoint < self.heated_to.get(room, setpoint):
@@ -136,6 +162,13 @@ class Rollups:
         over = temp - setpoint
         if over > day.overshoot_max.get(room, float("-inf")):
             day.overshoot_max[room] = over
+
+    def record_boiler_sample(self, now: datetime, only_keep_warm: bool) -> None:
+        """Count the time since the last look if the boiler was then running just for keep warm."""
+        if self._keep_boiler_seen is not None:
+            gap = min((now - self._keep_boiler_seen).total_seconds() / 60.0, KEEP_GAP_MINUTES)
+            self._day(now.date()).keep_warm_boiler_minutes += max(0.0, gap)
+        self._keep_boiler_seen = now if only_keep_warm else None
 
     def total(self, start: date, end: date) -> DayRollup:
         """Sum of days in [start, end] inclusive. Use for weekly/monthly views."""
@@ -153,6 +186,9 @@ class Rollups:
                 total.actual_short_cycles += day.actual_short_cycles
                 for room, m in day.room_demand_minutes.items():
                     total.room_demand_minutes[room] = total.room_demand_minutes.get(room, 0.0) + m
+                total.keep_warm_boiler_minutes += day.keep_warm_boiler_minutes
+                for room, m in day.keep_warm_minutes.items():
+                    total.keep_warm_minutes[room] = total.keep_warm_minutes.get(room, 0.0) + m
                 for room, n in day.early_stops.items():
                     total.early_stops[room] = total.early_stops.get(room, 0) + n
                 for room, n in day.solo_runs.items():

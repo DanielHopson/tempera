@@ -3,6 +3,14 @@
 Versions are MAJOR.MINOR.PATCH without zero padding: minor for features, patch for fixes,
 1.0.0 once it has been trusted to run a house in Active mode.
 
+## 0.19.0 - 2 January 2027
+
+Keep warm time is now in the stats.
+
+- **Insights** shows, for each room, how many of its heating minutes were keep warm. Counting starts with this
+  version.
+- **Insights** also shows how long the boiler ran only for keep warm, and about how much oil that used.
+
 ## 0.18.0 - 1 January 2027
 
 Keep warm has its own colour on the temperature graphs, and room detail opens over your dashboard.
